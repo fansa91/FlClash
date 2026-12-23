@@ -98,10 +98,44 @@ object Core {
         )
     }
 
+    fun watchTraffic(
+        onlyProxy: Boolean,
+        @Suppress("UNUSED_PARAMETER") onLost: () -> Unit,
+        onTraffic: (up: Long, down: Long) -> Unit,
+    ): AutoCloseable {
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val thread = Thread(
+            {
+                while (running.get()) {
+                    runCatching {
+                        val raw = Mobile.getTraffic(onlyProxy)
+                        val json = com.google.gson.JsonParser.parseString(raw).asJsonObject
+                        val up = json.get("up")?.asLong ?: 0L
+                        val down = json.get("down")?.asLong ?: 0L
+                        onTraffic(up, down)
+                    }
+                    try {
+                        Thread.sleep(1000L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            },
+            "go-core-traffic",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+        return AutoCloseable {
+            running.set(false)
+            thread.interrupt()
+        }
+    }
+
     fun quickSetup(
         initParamsString: String,
         setupParamsString: String,
-        @Suppress("UNUSED_PARAMETER") trustsCa: ((ByteArray) -> Boolean)? = null,
+        @Suppress("UNUSED_PARAMETER") trustsCa: ((String) -> Boolean)? = null,
         callback: (error: Throwable?) -> Unit,
     ) {
         Mobile.quickSetup(
