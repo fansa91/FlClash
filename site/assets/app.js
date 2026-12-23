@@ -124,7 +124,7 @@
 
   // tool/package.dart check parses these names from this file to hold each release to them.
   function assetName(release, id) {
-    return `FlClash-${release.version}-${id}`;
+    return `FlClashX-${release.version}-${id}`;
   }
 
   function assetHref(release, name) {

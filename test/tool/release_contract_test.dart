@@ -64,22 +64,22 @@ Future<void> _writeRelease(String directory) async {
 void main() {
   test('reads the names the site asks for from its script', () {
     expect(siteAssetNames(_read(siteScript), _version), [
-      'FlClash-0.9.5-android-arm64.apk',
-      'FlClash-0.9.5-android-armv7.apk',
-      'FlClash-0.9.5-android-amd64.apk',
-      'FlClash-0.9.5-windows-amd64-setup.exe',
-      'FlClash-0.9.5-windows-arm64-setup.exe',
-      'FlClash-0.9.5-windows-amd64-portable.zip',
-      'FlClash-0.9.5-windows-arm64-portable.zip',
-      'FlClash-0.9.5-macos-arm64.dmg',
-      'FlClash-0.9.5-macos-amd64.dmg',
-      'FlClash-0.9.5-linux-amd64.deb',
-      'FlClash-0.9.5-linux-arm64.deb',
-      'FlClash-0.9.5-linux-amd64.rpm',
-      'FlClash-0.9.5-linux-arm64.rpm',
-      'FlClash-0.9.5-linux-amd64.AppImage',
-      'FlClash-0.9.5-linux-arm64.AppImage',
-      'FlClash-0.9.5-SHA256SUMS',
+      'FlClashX-0.9.5-android-arm64.apk',
+      'FlClashX-0.9.5-android-armv7.apk',
+      'FlClashX-0.9.5-android-amd64.apk',
+      'FlClashX-0.9.5-windows-amd64-setup.exe',
+      'FlClashX-0.9.5-windows-arm64-setup.exe',
+      'FlClashX-0.9.5-windows-amd64-portable.zip',
+      'FlClashX-0.9.5-windows-arm64-portable.zip',
+      'FlClashX-0.9.5-macos-arm64.dmg',
+      'FlClashX-0.9.5-macos-amd64.dmg',
+      'FlClashX-0.9.5-linux-amd64.deb',
+      'FlClashX-0.9.5-linux-arm64.deb',
+      'FlClashX-0.9.5-linux-amd64.rpm',
+      'FlClashX-0.9.5-linux-arm64.rpm',
+      'FlClashX-0.9.5-linux-amd64.AppImage',
+      'FlClashX-0.9.5-linux-arm64.AppImage',
+      'FlClashX-0.9.5-SHA256SUMS',
     ]);
   });
 
@@ -91,11 +91,11 @@ void main() {
     expect(
       names,
       containsAll([
-        'FlClash-0.9.5-windows-arm64-setup.exe',
-        'FlClash-0.9.5-windows-arm64-portable.zip',
-        'FlClash-0.9.5-linux-arm64.AppImage',
-        'FlClash-0.9.5-linux-arm64.deb',
-        'FlClash-0.9.5-linux-arm64.rpm',
+        'FlClashX-0.9.5-windows-arm64-setup.exe',
+        'FlClashX-0.9.5-windows-arm64-portable.zip',
+        'FlClashX-0.9.5-linux-arm64.AppImage',
+        'FlClashX-0.9.5-linux-arm64.deb',
+        'FlClashX-0.9.5-linux-arm64.rpm',
       ]),
     );
   });
