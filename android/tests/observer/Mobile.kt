@@ -79,7 +79,7 @@ object Mobile {
     fun getTotalTraffic(onlyProxy: Boolean): String = """{"up":0,"down":0}"""
 }
 
-interface ResultHandler {
+fun interface ResultHandler {
     fun onResult(result: ByteArray?)
 }
 
