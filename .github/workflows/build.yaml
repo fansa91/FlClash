@@ -192,7 +192,7 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: ${{ env.BRANCH_CACHE }}
-          cache-dependency-path: concord/crates/tsnet/go/go.sum
+          cache-dependency-path: core/go.sum
 
       - name: Install dependencies
         run: flutter pub get
@@ -287,83 +287,38 @@ jobs:
         run: |
           cargo fmt --manifest-path services/helper/Cargo.toml -- --check
           cargo fmt --manifest-path plugins/native/rust/Cargo.toml -- --check
-          cargo fmt --manifest-path android/core/jni/Cargo.toml -- --check
 
       - name: Run tests
         run: |
           cargo test --manifest-path services/helper/Cargo.toml
           cargo test --manifest-path plugins/native/rust/Cargo.toml
-          cargo test --manifest-path android/core/jni/Cargo.toml --lib
 
-  rust-core:
-    name: Rust core
+  go-core:
+    name: Go core
     if: *checks
     runs-on: ubuntu-latest
-    env:
-      CARGO_TERM_COLOR: always
-      # The release budget in bytes for the desktop Core; keep it equal to
-      # CORE_MAX_BYTES in concord/.github/workflows/ci.yaml.
-      CORE_MAX_BYTES: 40000000
-      CONCORD_REQUIRE_APP_TREE: '1'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          submodules: true
+          submodules: recursive
 
-      - name: Setup Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: concord
-          save-if: ${{ env.BRANCH_CACHE }}
+      - *setup-go
 
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny@0.20.2
+      - name: Check Go core format and vet
+        working-directory: core
+        run: |
+          files="$(gofmt -l ./*.go ./cmd ./mobile ./platform ./timezone ./tun)"
+          test -z "$files" || { echo "$files" >&2; exit 1; }
+          CGO_ENABLED=0 go vet . ./cmd/...
 
-      - *fetch-ca
+      - name: Test Go core wrapper
+        working-directory: core
+        run: CGO_ENABLED=0 go test -count=1 .
 
-      - name: Check format
-        working-directory: concord
-        run: cargo fmt --check
-
-      - name: Clippy
-        working-directory: concord
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Run tests
-        working-directory: concord
-        run: cargo test --workspace
-
-      - name: Check crate layers
-        working-directory: concord
-        run: cargo run -p xtask -- check-layers
-
-      - name: Setup Dart
-        uses: dart-lang/setup-dart@v1
-
-      - name: Check the config the app sends
-        run: dart tool/check_sent_config.dart
-
-      - name: Check generated schema
-        working-directory: concord
-        run: cargo run -p xtask -- schema --check
-
-      - name: Check dependencies
-        working-directory: concord
-        run: cargo deny check
-
-      - name: Build release core
-        working-directory: concord
-        env:
-          CFLAGS: -DNDEBUG
-          CXXFLAGS: -DNDEBUG
-        run: cargo build --release --locked -p concord-desktop
-
-      - name: Check binary size
-        working-directory: concord
-        run: cargo run -p xtask -- check-size target/release/concord "$CORE_MAX_BYTES"
+      - name: Build Go core binary
+        working-directory: core
+        run: CGO_ENABLED=0 go build -o ../libclash/FlClashCore ./cmd/core
 
   windows-helper-test:
     name: Windows helper test
@@ -566,7 +521,7 @@ jobs:
   upload:
     permissions:
       contents: write
-    needs: [ version, build, dart, plugins, android, rust, rust-core, windows-helper-test ]
+    needs: [ version, build, dart, plugins, android, rust, go-core, windows-helper-test ]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

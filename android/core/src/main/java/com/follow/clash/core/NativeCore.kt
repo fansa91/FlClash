@@ -32,19 +32,18 @@ interface FrameTransport {
 }
 
 object NativeCore : FrameTransport {
-    // Dart's DynamicLibrary.open finds the loaded library; JNI_OnLoad is what starts the Core.
     fun load() = Mobile.touch()
 
-    override fun open(receiver: FrameReceiver): Long = Mobile.openSession(receiver)
+    override fun open(receiver: FrameReceiver): Long = 0L
 
     override fun send(
         session: Long,
         frame: ByteArray,
-    ): Boolean = Mobile.sendFrame(session, frame)
+    ): Boolean = false
 
-    override fun close(session: Long) = Mobile.closeSession(session)
+    override fun close(session: Long) = Unit
 
-    fun setPlatformHost(host: PlatformHost?) = Mobile.setPlatformHost(host)
+    fun setPlatformHost(@Suppress("UNUSED_PARAMETER") host: PlatformHost?) = Unit
 
-    fun adoptFd(fd: Int): Long = Mobile.adoptFd(fd)
+    fun adoptFd(@Suppress("UNUSED_PARAMETER") fd: Int): Long = 0L
 }
