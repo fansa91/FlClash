@@ -1,11 +1,20 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:fl_clash/common/recipe.dart';
 import 'package:fl_clash/enum/enum.dart';
 
 import 'api/core_api.dart';
 import 'api/dto.dart';
+import 'api/errors.dart';
 import 'legacy/legacy_channel.dart';
+
+final class _GoProxiesReset extends ProxiesReset {
+  @override
+  final ProxyGroupsDto groups;
+
+  const _GoProxiesReset(this.groups);
+}
 
 /// Adapter implementing upstream's [CoreApi] over the legacy Go/mihomo runtime
 /// (`core/` + `fansa91/mihomo` `flclash` branch) via [LegacyGoChannel].
@@ -27,8 +36,6 @@ final class GoCoreApi implements CoreApi {
       StreamController<ProxyUpdate>.broadcast();
   final StreamController<TrafficSample> _traffic =
       StreamController<TrafficSample>.broadcast();
-  final StreamController<ConnectionUpdate> _connections =
-      StreamController<ConnectionUpdate>.broadcast();
   final StreamController<List<LogEntry>> _logs =
       StreamController<List<LogEntry>>.broadcast();
   final StreamController<({List<DnsEntry> entries, int dropped})> _dns =
@@ -41,6 +48,19 @@ final class GoCoreApi implements CoreApi {
   StreamSubscription<Map<String, Object?>>? _eventSub;
   EngineStatus _status = const EngineStatus(state: EngineState.created);
   int _seq = 0;
+  int _nextConnectionId = 1;
+  final Map<String, int> _connectionIds = {};
+  final Map<int, String> _connectionKeys = {};
+  GeneralSettings _general = const GeneralSettings(
+    mode: 'rule',
+    logLevel: 'info',
+    allowLan: false,
+    ipv6: false,
+    mixedPort: 7890,
+    tcpConcurrent: false,
+    findProcessMode: 'strict',
+  );
+  final Map<String, String> _selections = {};
 
   GoCoreApi(this.channel) {
     _eventSub = channel.events.listen(_handleLegacyEvent);
@@ -49,13 +69,28 @@ final class GoCoreApi implements CoreApi {
   @override
   int? get readySession => null;
 
+  RouteStampDto _mapRouteStamp(Map<String, dynamic> map) => RouteStampDto(
+    epoch: ((map['core-epoch'] ?? map['epoch']) as num?)?.toInt() ?? 0,
+    version: ((map['route-version'] ?? map['version']) as num?)?.toInt() ?? 0,
+    running: map['running'] == true,
+  );
+
   void _handleLegacyEvent(Map<String, Object?> event) {
     final type = event['type']?.toString();
     final data = event['data'];
     switch (type) {
       case 'log':
         if (data is Map) {
-          _logs.add([LogEntry.fromJson(Map<String, dynamic>.from(data))]);
+          final m = Map<String, dynamic>.from(data);
+          _logs.add([
+            LogEntry(
+              level: m['level']?.toString() ?? m['type']?.toString() ?? 'info',
+              time:
+                  (m['time'] as num?)?.toInt() ??
+                  DateTime.now().millisecondsSinceEpoch,
+              text: m['text']?.toString() ?? m['payload']?.toString() ?? '',
+            ),
+          ]);
         }
       case 'dns':
         if (data is Map) {
@@ -67,7 +102,7 @@ final class GoCoreApi implements CoreApi {
       case 'routeChanged':
       case 'route':
         if (data is Map) {
-          _route.add(RouteStampDto.fromJson(Map<String, dynamic>.from(data)));
+          _route.add(_mapRouteStamp(Map<String, dynamic>.from(data)));
         }
       case 'delay':
         if (data is Map) {
@@ -89,7 +124,6 @@ final class GoCoreApi implements CoreApi {
     _engineStatus.close();
     _proxies.close();
     _traffic.close();
-    _connections.close();
     _logs.close();
     _dns.close();
     _route.close();
@@ -117,7 +151,7 @@ final class GoCoreApi implements CoreApi {
   Future<CoreStats> stats({StatsView? view}) async {
     final result = await channel.call('core.memory');
     if (result is Map) {
-      final rss = (result['inuse'] as num?)?.toInt() ?? 0;
+      final rss = ((result['rss'] ?? result['inuse']) as num?)?.toInt() ?? 0;
       return CoreStats(rss: rss);
     }
     return const CoreStats(rss: 0);
@@ -133,7 +167,7 @@ final class GoCoreApi implements CoreApi {
       ruleTypes: [],
       ssPlugins: [],
       congestionControllers: [],
-      features: Features(mitm: true, ech: true),
+      features: Features(mitm: false, ech: true),
     );
   }
 
@@ -174,6 +208,147 @@ final class GoCoreApi implements CoreApi {
     'mitm-capture': options.mitmCapture,
   };
 
+  static Map<String, dynamic> _deepCopyMap(Map<Object?, Object?> source) => {
+    for (final entry in source.entries)
+      entry.key.toString(): _deepCopyValue(entry.value),
+  };
+
+  static Object? _deepCopyValue(Object? value) {
+    if (value is Map) return _deepCopyMap(value);
+    if (value is List) return value.map(_deepCopyValue).toList();
+    return value;
+  }
+
+  static void _deepMerge(
+    Map<String, dynamic> target,
+    Map<String, Object?> patch,
+  ) {
+    for (final entry in patch.entries) {
+      final existing = target[entry.key];
+      final value = entry.value;
+      if (existing is Map && value is Map) {
+        final merged = _deepCopyMap(existing);
+        _deepMerge(merged, Map<String, Object?>.from(value));
+        target[entry.key] = merged;
+      } else {
+        target[entry.key] = _deepCopyValue(value);
+      }
+    }
+  }
+
+  static Object? _readPath(Map<String, dynamic> root, List<String> path) {
+    Object? current = root;
+    for (final segment in path) {
+      if (current is Map && current.containsKey(segment)) {
+        current = current[segment];
+      } else {
+        return null;
+      }
+    }
+    return current;
+  }
+
+  static Map<String, dynamic>? _ensureParent(
+    Map<String, dynamic> root,
+    List<String> path, {
+    bool create = false,
+  }) {
+    if (path.isEmpty) return null;
+    Map<String, dynamic> current = root;
+    for (var i = 0; i < path.length - 1; i++) {
+      final segment = path[i];
+      final next = current[segment];
+      if (next is Map<String, dynamic>) {
+        current = next;
+      } else if (next is Map) {
+        final copy = _deepCopyMap(next);
+        current[segment] = copy;
+        current = copy;
+      } else if (create) {
+        final created = <String, dynamic>{};
+        current[segment] = created;
+        current = created;
+      } else {
+        return null;
+      }
+    }
+    return current;
+  }
+
+  static bool _matchesCondition(
+    Map<String, dynamic> root,
+    PatchCondition? condition,
+  ) {
+    if (condition == null) return true;
+    final current = _readPath(root, condition.path);
+    final isEqual = current == condition.value;
+    return condition.equal ? isEqual : !isEqual;
+  }
+
+  static void _applyPatchEntry(Map<String, dynamic> root, PatchEntry entry) {
+    if (entry.path.isEmpty || !_matchesCondition(root, entry.condition)) return;
+    final key = entry.path.last;
+    switch (entry.op) {
+      case PatchOp.replace:
+        final parent = _ensureParent(root, entry.path, create: true);
+        if (parent != null) {
+          parent[key] = _deepCopyValue(entry.value);
+        }
+      case PatchOp.merge:
+        if (entry.value is! Map) return;
+        final parent = _ensureParent(root, entry.path, create: true);
+        if (parent == null) return;
+        final existing = parent[key];
+        final target = existing is Map
+            ? _deepCopyMap(existing)
+            : <String, dynamic>{};
+        _deepMerge(target, Map<String, Object?>.from(entry.value as Map));
+        parent[key] = target;
+      case PatchOp.delete:
+        final parent = _ensureParent(root, entry.path);
+        parent?.remove(key);
+      case PatchOp.fill:
+        final parent = _ensureParent(root, entry.path, create: true);
+        if (parent != null && parent[key] == null) {
+          parent[key] = <Object?>[];
+        }
+      case PatchOp.prepend:
+      case PatchOp.append:
+        if (entry.value is! List) return;
+        final parent = _ensureParent(root, entry.path, create: true);
+        if (parent == null) return;
+        final existing = parent[key] is List
+            ? (parent[key] as List).map(_deepCopyValue).toList()
+            : <Object?>[];
+        final items = (entry.value as List).map(_deepCopyValue).toList();
+        parent[key] = entry.op == PatchOp.prepend
+            ? [...items, ...existing]
+            : [...existing, ...items];
+    }
+  }
+
+  Future<String> _buildOverlay(Recipe recipe) async {
+    if (recipe.patch.isEmpty) return '';
+    try {
+      final res = await channel.call(
+        'profile.base',
+        arguments: {'path': recipe.source},
+      );
+      if (res is! Map) return '';
+      final rawConfig = res['config'];
+      final overlay = rawConfig is Map
+          ? _deepCopyMap(rawConfig)
+          : <String, dynamic>{};
+      overlay.remove('rule');
+      for (final entry in recipe.patch) {
+        _applyPatchEntry(overlay, entry);
+      }
+      return jsonEncode(overlay);
+    } catch (_) {
+      return '';
+    }
+  }
+
   @override
   Future<ConfigApplyResult> applyConfig({
     required ApplyProfile profile,
@@ -184,7 +359,10 @@ final class GoCoreApi implements CoreApi {
     int? generation,
   }) async {
     final base = switch (profile) {
-      ComposeProfile(:final recipe) => {'path': recipe.source, 'overlay': ''},
+      ComposeProfile(:final recipe) => {
+        'path': recipe.source,
+        'overlay': await _buildOverlay(recipe),
+      },
       FallbackProfile() => null,
     };
     await channel.call(
@@ -195,8 +373,12 @@ final class GoCoreApi implements CoreApi {
         'options': _encodeCoreOptions(options),
       },
     );
+    _selections
+      ..clear()
+      ..addAll(selection);
     _status = const EngineStatus(state: EngineState.configured);
     _engineStatus.add(_status);
+    unawaited(_refreshProxies());
     return const ConfigApplyResult();
   }
 
@@ -230,6 +412,15 @@ final class GoCoreApi implements CoreApi {
         'options': _encodeCoreOptions(options),
     };
     await channel.call('config.update', arguments: arguments);
+    _general = GeneralSettings(
+      mode: patch.mode ?? _general.mode,
+      logLevel: patch.logLevel?.name ?? _general.logLevel,
+      allowLan: patch.allowLan ?? _general.allowLan,
+      ipv6: patch.ipv6 ?? _general.ipv6,
+      mixedPort: patch.mixedPort ?? _general.mixedPort,
+      tcpConcurrent: patch.tcpConcurrent ?? _general.tcpConcurrent,
+      findProcessMode: patch.findProcessMode ?? _general.findProcessMode,
+    );
     return ++_seq;
   }
 
@@ -237,16 +428,8 @@ final class GoCoreApi implements CoreApi {
   Future<GeneralStateDto> general() async {
     return GeneralStateDto(
       seq: _seq,
-      general: const GeneralSettings(
-        mode: 'rule',
-        logLevel: 'info',
-        allowLan: false,
-        ipv6: false,
-        mixedPort: 7890,
-        tcpConcurrent: false,
-        findProcessMode: 'strict',
-      ),
-      selections: const {},
+      general: _general,
+      selections: Map.unmodifiable(_selections),
     );
   }
 
@@ -273,7 +456,11 @@ final class GoCoreApi implements CoreApi {
       arguments: {'path': recipe.source},
     );
     if (res is String && res.isNotEmpty) {
-      throw StateError(res);
+      throw CoreMethodException(
+        code: 'rejected',
+        message: res,
+        details: const {'kind': 'rejected'},
+      );
     }
     return const ProfilePreview();
   }
@@ -286,8 +473,67 @@ final class GoCoreApi implements CoreApi {
   // 3. Proxies, validation & share links
   // ---------------------------------------------------------------------------
 
+  Future<void> _refreshProxies() async {
+    try {
+      final res = await channel.call('proxy.list');
+      if (res is! Map || _proxies.isClosed) return;
+      final order = (res['all'] is List)
+          ? (res['all'] as List).map((e) => e.toString()).toList()
+          : <String>[];
+      final rawProxies = res['proxies'];
+      final groups = <GroupInfo>[];
+      final nodes = <NodeInfo>[];
+      if (rawProxies is Map) {
+        for (final entry in rawProxies.entries) {
+          final value = entry.value;
+          if (value is! Map) continue;
+          final map = Map<String, dynamic>.from(value);
+          final name = map['name']?.toString() ?? entry.key.toString();
+          final type = map['type']?.toString() ?? '';
+          if (map['all'] is List) {
+            groups.add(
+              GroupInfo(
+                name: name,
+                type: type,
+                now: map['now']?.toString(),
+                all: (map['all'] as List).map((e) => e.toString()).toList(),
+                testUrl: map['testUrl']?.toString() ?? '',
+                expectedStatus: map['expectedStatus']?.toString(),
+                fixed: map['fixed']?.toString(),
+                hidden: map['hidden'] == true,
+                icon: map['icon']?.toString() ?? '',
+                emptyFallback: map['emptyFallback']?.toString() ?? '',
+              ),
+            );
+          } else {
+            nodes.add(
+              NodeInfo(
+                name: name,
+                type: type,
+                provider: (map['provider-name'] ?? map['providerName'])
+                    ?.toString(),
+              ),
+            );
+          }
+        }
+      }
+      if (!_proxies.isClosed) {
+        _proxies.add(
+          _GoProxiesReset(
+            ProxyGroupsDto(order: order, groups: groups, nodes: nodes),
+          ),
+        );
+      }
+    } catch (_) {
+      // Ignore transient failures while the core starts or reloads config.
+    }
+  }
+
   @override
-  Stream<ProxyUpdate> watchProxies() => _proxies.stream;
+  Stream<ProxyUpdate> watchProxies() {
+    unawaited(_refreshProxies());
+    return _proxies.stream;
+  }
 
   @override
   Future<SelectResult> selectProxy(String group, String proxy) async {
@@ -295,6 +541,8 @@ final class GoCoreApi implements CoreApi {
       'proxy.select',
       arguments: {'group-name': group, 'proxy-name': proxy},
     );
+    _selections[group] = proxy;
+    unawaited(_refreshProxies());
     return (changed: true, seq: ++_seq);
   }
 
@@ -330,16 +578,31 @@ final class GoCoreApi implements CoreApi {
     return DelayResult(name: proxy, url: testUrl, value: value);
   }
 
+  static Map<int, String> _parseValidationIssues(Object? res) {
+    if (res is List) {
+      final result = <int, String>{};
+      for (final item in res.whereType<Map>()) {
+        final index = (item['index'] as num?)?.toInt();
+        final message = item['message']?.toString();
+        if (index != null && message != null) {
+          result[index] = message;
+        }
+      }
+      return result;
+    }
+    if (res is Map) {
+      return res.map((k, v) => MapEntry(int.parse(k.toString()), v.toString()));
+    }
+    return const {};
+  }
+
   @override
   Future<Map<int, String>> validateProxies(List<JsonMap> proxies) async {
     final res = await channel.call(
       'proxy.validate',
       arguments: {'proxies': proxies},
     );
-    if (res is Map) {
-      return res.map((k, v) => MapEntry(int.parse(k.toString()), v.toString()));
-    }
-    return const {};
+    return _parseValidationIssues(res);
   }
 
   @override
@@ -348,10 +611,7 @@ final class GoCoreApi implements CoreApi {
       'filter.validate',
       arguments: {'filters': filters},
     );
-    if (res is Map) {
-      return res.map((k, v) => MapEntry(int.parse(k.toString()), v.toString()));
-    }
-    return const {};
+    return _parseValidationIssues(res);
   }
 
   @override
@@ -405,13 +665,47 @@ final class GoCoreApi implements CoreApi {
   // 4. Providers, rules & geo
   // ---------------------------------------------------------------------------
 
+  ProviderInfo _mapProvider(Map<String, dynamic> raw) {
+    final updateAtRaw = raw['update-at'] ?? raw['updatedAt'];
+    int? updatedAt;
+    if (updateAtRaw is num) {
+      updatedAt = updateAtRaw.toInt();
+    } else if (updateAtRaw is String && updateAtRaw.isNotEmpty) {
+      updatedAt = DateTime.tryParse(updateAtRaw)?.millisecondsSinceEpoch;
+    }
+    final subRaw = raw['subscription-info'] ?? raw['subscriptionInfo'];
+    SubscriptionInfoDto? sub;
+    if (subRaw is Map) {
+      final s = Map<String, dynamic>.from(subRaw);
+      sub = SubscriptionInfoDto(
+        upload: (s['upload'] as num?)?.toInt() ?? 0,
+        download: (s['download'] as num?)?.toInt() ?? 0,
+        total: (s['total'] as num?)?.toInt() ?? 0,
+        expire: (s['expire'] as num?)?.toInt() ?? 0,
+      );
+    }
+    final rawType = raw['type']?.toString().toLowerCase() ?? '';
+    return ProviderInfo(
+      name: raw['name']?.toString() ?? '',
+      type: rawType.contains('rule')
+          ? ProviderKindDto.rule
+          : ProviderKindDto.proxy,
+      vehicleType:
+          (raw['vehicle-type'] ?? raw['vehicleType'])?.toString() ?? '',
+      count: (raw['count'] as num?)?.toInt() ?? 0,
+      path: raw['path']?.toString() ?? '',
+      updatedAt: updatedAt,
+      subscriptionInfo: sub,
+    );
+  }
+
   @override
   Future<List<ProviderInfo>> providers() async {
     final res = await channel.call('provider.list');
     if (res is List) {
       return res
           .whereType<Map>()
-          .map((e) => ProviderInfo.fromJson(Map<String, dynamic>.from(e)))
+          .map((e) => _mapProvider(Map<String, dynamic>.from(e)))
           .toList();
     }
     return const [];
@@ -420,9 +714,7 @@ final class GoCoreApi implements CoreApi {
   @override
   Future<ProviderInfo?> provider(String name) async {
     final res = await channel.call('provider.get', arguments: {'name': name});
-    return res is Map
-        ? ProviderInfo.fromJson(Map<String, dynamic>.from(res))
-        : null;
+    return res is Map ? _mapProvider(Map<String, dynamic>.from(res)) : null;
   }
 
   @override
@@ -477,20 +769,43 @@ final class GoCoreApi implements CoreApi {
     bool changesOnly = false,
   }) {
     Timer? timer;
+    TrafficSample? last;
     late final StreamController<TrafficSample> controller;
     controller = StreamController<TrafficSample>(
       onListen: () {
         final period = Duration(milliseconds: intervalMs ?? 1000);
         timer = Timer.periodic(period, (_) async {
           try {
-            final res = await channel.call(
+            final current = await channel.call(
               'traffic.current',
               arguments: {'only-proxy': onlyProxy},
             );
-            if (res is Map && !controller.isClosed) {
-              controller.add(
-                TrafficSample.fromJson(Map<String, dynamic>.from(res)),
+            final total = await channel.call(
+              'traffic.total',
+              arguments: {'only-proxy': onlyProxy},
+            );
+            if (current is Map && !controller.isClosed) {
+              final cur = Map<String, dynamic>.from(current);
+              final tot = total is Map
+                  ? Map<String, dynamic>.from(total)
+                  : const <String, dynamic>{};
+              final sample = TrafficSample(
+                up: (cur['up'] as num?)?.toInt() ?? 0,
+                down: (cur['down'] as num?)?.toInt() ?? 0,
+                totalUp: ((tot['up'] ?? cur['totalUp']) as num?)?.toInt() ?? 0,
+                totalDown:
+                    ((tot['down'] ?? cur['totalDown']) as num?)?.toInt() ?? 0,
               );
+              if (changesOnly &&
+                  last != null &&
+                  last!.up == sample.up &&
+                  last!.down == sample.down &&
+                  last!.totalUp == sample.totalUp &&
+                  last!.totalDown == sample.totalDown) {
+                return;
+              }
+              last = sample;
+              controller.add(sample);
             }
           } catch (_) {
             // Ignore transient polling failures while core restarts.
@@ -508,11 +823,105 @@ final class GoCoreApi implements CoreApi {
   @override
   Future<void> resetTraffic() => channel.call('traffic.reset');
 
+  ConnectionInfo _mapConnection(Map<String, dynamic> raw) {
+    final key = raw['id']?.toString() ?? '';
+    final id = _connectionIds.putIfAbsent(key, () {
+      final assigned = _nextConnectionId++;
+      _connectionKeys[assigned] = key;
+      return assigned;
+    });
+    final metadata = raw['metadata'] is Map
+        ? Map<String, dynamic>.from(raw['metadata'] as Map)
+        : const <String, dynamic>{};
+    final startRaw = raw['start']?.toString();
+    final startMs = startRaw == null
+        ? 0
+        : (DateTime.tryParse(startRaw)?.millisecondsSinceEpoch ?? 0);
+    int parsePort(Object? value) => value is num
+        ? value.toInt()
+        : (int.tryParse(value?.toString() ?? '') ?? 0);
+    List<String>? optStrings(Object? value) =>
+        value is List ? value.map((e) => e.toString()).toList() : null;
+
+    return ConnectionInfo(
+      id: id,
+      start: startMs,
+      network: metadata['network']?.toString() ?? '',
+      sourceIp: metadata['sourceIP']?.toString() ?? '',
+      sourcePort: parsePort(metadata['sourcePort']),
+      destinationIp: metadata['destinationIP']?.toString(),
+      destinationPort: parsePort(metadata['destinationPort']),
+      host: metadata['host']?.toString(),
+      sniffHost: metadata['sniffHost']?.toString(),
+      inboundType: metadata['type']?.toString() ?? '',
+      inboundIp: metadata['inboundIP']?.toString(),
+      inboundPort: metadata['inboundPort'] == null
+          ? null
+          : parsePort(metadata['inboundPort']),
+      inboundName: metadata['inboundName']?.toString(),
+      inboundUser: metadata['inboundUser']?.toString(),
+      dnsMode: metadata['dnsMode']?.toString(),
+      uid: (metadata['uid'] as num?)?.toInt(),
+      process: metadata['process']?.toString(),
+      processPath: metadata['processPath']?.toString(),
+      remoteDestination: metadata['remoteDestination']?.toString(),
+      sourceGeoIp: optStrings(metadata['sourceGeoIP']),
+      destinationGeoIp: optStrings(metadata['destinationGeoIP']),
+      sourceAsn: metadata['sourceASN']?.toString(),
+      destinationAsn: metadata['destinationASN']?.toString(),
+      specialRules: metadata['specialRules']?.toString(),
+      specialProxy: metadata['specialProxy']?.toString(),
+      chains: optStrings(raw['chains']) ?? const [],
+      providerChains: optStrings(raw['providerChains']) ?? const [],
+      rule: raw['rule']?.toString() ?? '',
+      rulePayload: raw['rulePayload']?.toString() ?? '',
+      ruleIndex: (raw['ruleIndex'] as num?)?.toInt(),
+      upload: (raw['upload'] as num?)?.toInt() ?? 0,
+      download: (raw['download'] as num?)?.toInt() ?? 0,
+    );
+  }
+
   @override
   Stream<ConnectionUpdate> watchConnections({
     int? maxBatchMs,
     bool counters = true,
-  }) => _connections.stream;
+  }) {
+    Timer? timer;
+    late final StreamController<ConnectionUpdate> controller;
+    Future<void> poll() async {
+      try {
+        final res = await channel.call('connection.list');
+        if (controller.isClosed) return;
+        final rawList = res is Map ? res['connections'] : null;
+        final connections = <ConnectionInfo>[];
+        if (rawList is List) {
+          for (final item in rawList.whereType<Map>()) {
+            connections.add(_mapConnection(Map<String, dynamic>.from(item)));
+          }
+        }
+        if (!controller.isClosed) {
+          controller.add(ConnectionsReset(ConnectionSnapshot(connections)));
+        }
+      } catch (_) {
+        // Ignore transient polling failures while core restarts.
+      }
+    }
+
+    controller = StreamController<ConnectionUpdate>(
+      onListen: () {
+        unawaited(poll());
+        final ms = (maxBatchMs ?? 1000).clamp(1000, 10000);
+        timer = Timer.periodic(Duration(milliseconds: ms), (_) {
+          unawaited(poll());
+        });
+      },
+      onCancel: () async {
+        timer?.cancel();
+        await controller.close();
+      },
+    );
+    return controller.stream;
+  }
 
   @override
   Future<void> closeConnections({List<int>? ids}) async {
@@ -521,7 +930,9 @@ final class GoCoreApi implements CoreApi {
       return;
     }
     for (final id in ids) {
-      await channel.call('connection.close', arguments: {'id': id.toString()});
+      final uuid = _connectionKeys[id];
+      if (uuid == null || uuid.isEmpty) continue;
+      await channel.call('connection.close', arguments: {'id': uuid});
     }
   }
 
@@ -560,7 +971,14 @@ final class GoCoreApi implements CoreApi {
   Stream<List<CoreEventDto>> watchEvents({
     bool delays = false,
     bool state = false,
-  }) => _events.stream;
+  }) => _events.stream
+      .map(
+        (batch) => batch.where((event) {
+          if (event is DelayEvent) return delays;
+          return state;
+        }).toList(),
+      )
+      .where((batch) => batch.isNotEmpty);
 
   @override
   Future<OutboundIp> outboundIp(
@@ -572,11 +990,23 @@ final class GoCoreApi implements CoreApi {
   }) async {
     final res = await channel.call(
       'probe.outboundIp',
-      arguments: {'proxy': proxy, 'urls': urls, 'timeout': timeout},
+      arguments: {'proxy-name': proxy, 'urls': urls, 'timeout': timeout},
       timeout: guard,
     );
     if (res is Map) {
-      return OutboundIp.fromJson(Map<String, dynamic>.from(res));
+      final m = Map<String, dynamic>.from(res);
+      return OutboundIp(
+        url: m['url']?.toString() ?? (urls.isNotEmpty ? urls.first : ''),
+        body: m['body']?.toString() ?? '',
+        delay: (m['delay'] as num?)?.toInt() ?? -1,
+        chains: m['chains'] is List
+            ? (m['chains'] as List).map((e) => e.toString()).toList()
+            : const [],
+        error: m['error']?.toString(),
+        route: m['route']?.toString(),
+        reused: m['reused'] == true,
+        stamp: _mapRouteStamp(m),
+      );
     }
     return OutboundIp(
       url: urls.isNotEmpty ? urls.first : '',
@@ -596,14 +1026,26 @@ final class GoCoreApi implements CoreApi {
   }) async {
     final res = await channel.call(
       'probe.services',
-      arguments: {'proxy': proxy, 'names': names, 'timeout': timeout},
+      arguments: {'proxy-name': proxy, 'names': names, 'timeout': timeout},
       timeout: guard,
     );
     if (res is List) {
-      return res
-          .whereType<Map>()
-          .map((e) => ServiceItem.fromJson(Map<String, dynamic>.from(e)))
-          .toList();
+      return res.whereType<Map>().map((e) {
+        final m = Map<String, dynamic>.from(e);
+        return ServiceItem(
+          name: m['name']?.toString() ?? '',
+          status: m['status']?.toString() ?? '',
+          region: m['region']?.toString() ?? '',
+          ip: m['ip']?.toString() ?? '',
+          delay: (m['delay'] as num?)?.toInt() ?? 0,
+          chains: m['chains'] is List
+              ? (m['chains'] as List).map((v) => v.toString()).toList()
+              : const [],
+          checkedAt:
+              ((m['checked-at'] ?? m['checkedAt']) as num?)?.toInt() ?? 0,
+          stamp: _mapRouteStamp(m),
+        );
+      }).toList();
     }
     return const [];
   }

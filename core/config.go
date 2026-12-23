@@ -133,7 +133,11 @@ func loadSetupConfig(params *SetupParams) (*config.Config, error) {
 	if params.Base != nil {
 		return loadConfigWithBase(params.Base, path)
 	}
-	return loadConfig(path)
+	cfg, err := loadConfig(path)
+	if os.IsNotExist(err) {
+		return config.ParseRawConfig(config.DefaultRawConfig())
+	}
+	return cfg, err
 }
 
 func applyConfig(params *SetupParams) error {
