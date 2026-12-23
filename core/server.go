@@ -169,8 +169,16 @@ func send(data []byte) {
 }
 
 func StartServer(arg string) {
+	token, err := readSessionToken(os.Stdin)
+	if err != nil {
+		panic(err.Error())
+	}
 	dialed, err := dial(arg)
 	if err != nil {
+		panic(err.Error())
+	}
+	if err := performIPCHandshake(dialed, token); err != nil {
+		_ = dialed.Close()
 		panic(err.Error())
 	}
 	serve(dialed)
