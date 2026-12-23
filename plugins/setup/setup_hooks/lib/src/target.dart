@@ -10,6 +10,21 @@ class Target {
 
   String get triple => rustTriple(os, architecture);
 
+  String get goos => switch (os) {
+    OS.android => 'android',
+    OS.linux => 'linux',
+    OS.macOS => 'darwin',
+    OS.windows => 'windows',
+    final other => throw BuildException('No Go OS for $other'),
+  };
+
+  String get goarch => switch (architecture) {
+    Architecture.arm64 => 'arm64',
+    Architecture.x64 => 'amd64',
+    Architecture.arm => 'arm',
+    final other => throw BuildException('No Go arch for $other'),
+  };
+
   /// CMake's `FLUTTER_TARGET_PLATFORM`; a macOS app holds one slice, so one key serves either.
   String get key =>
       os == OS.macOS ? os.name : '${os.name}-${architecture.name}';

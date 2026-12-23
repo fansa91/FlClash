@@ -103,10 +103,10 @@ final class CoreBuilder implements Builder {
     target.triple;
 
     final rootDir = repositoryRoot(input);
-    final concordDir = options.BuildConfig.load(rootDir: rootDir).concordDir;
-    if (!Directory(p.join(rootDir, concordDir)).existsSync()) {
+    final coreDir = options.BuildConfig.load(rootDir: rootDir).coreDir;
+    if (!Directory(p.join(rootDir, coreDir)).existsSync()) {
       throw InfraError(
-        message: 'The Concord workspace $concordDir is missing from $rootDir',
+        message: 'The Go core directory $coreDir is missing from $rootDir',
       );
     }
     return BuildRequest(

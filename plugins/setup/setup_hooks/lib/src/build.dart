@@ -1,15 +1,16 @@
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
 import 'artifact_set.dart';
 import 'build_cache.dart';
-import 'dist.dart';
 import 'fingerprint.dart';
 import 'options.dart';
 import 'rust_builder.dart';
 import 'target.dart';
+import 'util.dart';
 
 final _log = Logger('setup_hooks');
 
@@ -60,31 +61,69 @@ Future<BuildReport> buildPlatform(BuildRequest request) async {
   };
 
   return cache.locked(target.key, () async {
-    final dist = await runDist(
-      rootDir: rootDir,
-      config: config,
-      target: target,
+    final corePath = p.join(rootDir, config.coreDir);
+    final ext = target.executableExtension;
+    final coreFileName = '$coreName$ext';
+    final stagingDir = p.join(
+      rootDir,
+      '.dart_tool',
+      'setup_build_cache',
+      'go-core',
+      target.key,
     );
+    ensureDir(stagingDir);
+    final coreBinary = p.join(stagingDir, coreFileName);
+
+    const versionSymbol = 'github.com/metacubex/mihomo/constant.Version';
+    final ldflags = [
+      config.goLdflags,
+      if (config.coreVersion.isNotEmpty)
+        '-X $versionSymbol=${config.coreVersion}',
+    ].join(' ').trim();
+
+    final goArgs = [
+      'build',
+      '-trimpath',
+      if (ldflags.isNotEmpty) '-ldflags=$ldflags',
+      if (config.tags.isNotEmpty) '-tags=${config.tags}',
+      '-o',
+      coreBinary,
+      './cmd/core',
+    ];
+    final goEnv = {
+      'GOOS': target.goos,
+      'GOARCH': target.goarch,
+      'CGO_ENABLED': '0',
+    };
+
+    _log.info('Building Go/mihomo Core: $target');
+    await runCommandStream(
+      'go',
+      goArgs,
+      workingDirectory: corePath,
+      environment: goEnv,
+    );
+
+    final coreSha256 = sha256
+        .convert(File(coreBinary).readAsBytesSync())
+        .toString();
+
     final configFile = p.join(rootDir, 'build_config.yaml');
     final inputs = {
-      ...dist.manifest.files,
+      p.join(corePath, 'go.mod'),
+      p.join(corePath, 'go.sum'),
       ...harnessInputs,
       if (File(configFile).existsSync()) configFile,
     };
-    final ext = target.executableExtension;
-    final files = {
-      '$coreName$ext': dist.core,
-      dist.manifest.library: dist.library,
-    };
+    final files = {coreFileName: coreBinary};
 
-    final coreSha256 = target.hasHelper ? dist.manifest.core.sha256 : null;
-    if (coreSha256 != null) {
+    if (target.hasHelper) {
       final helper = await RustBuilder(
         rootDir: rootDir,
         config: config,
         cache: cache,
         harnessInputs: harnessInputs,
-      ).build(target, coreSha256, dist.manifest.library);
+      ).build(target, coreSha256, '');
       files['$helperName$ext'] = helper.path;
       inputs.addAll(helper.inputs);
     }
@@ -92,12 +131,12 @@ Future<BuildReport> buildPlatform(BuildRequest request) async {
     final set = await publishSet(
       p.join(rootDir, artifactsDir, target.key),
       files,
-      coreSha256: coreSha256,
+      coreSha256: target.hasHelper ? coreSha256 : null,
     );
     _log.info('Done in ${stopwatch.elapsed}: $set');
     return BuildReport(
       inputs: inputs.toList()..sort(),
-      inputDirectories: dist.manifest.directories.toList()..sort(),
+      inputDirectories: [corePath],
       outputDirectory: set,
       current: p.join(p.dirname(set), currentName),
     );

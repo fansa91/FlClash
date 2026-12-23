@@ -19,7 +19,7 @@ void main() {
     File(
       p.join(repository.path, 'pubspec.yaml'),
     ).writeAsStringSync('name: x\n');
-    Directory(p.join(repository.path, 'concord')).createSync();
+    Directory(p.join(repository.path, 'core')).createSync();
     packageRoot = Directory(p.join(repository.path, 'plugins', 'setup'))
       ..createSync(recursive: true);
     outputShared = Directory(p.join(repository.path, 'out'))..createSync();
@@ -138,7 +138,7 @@ void main() {
     });
 
     test('fails when the Concord workspace is missing', () {
-      Directory(p.join(repository.path, 'concord')).deleteSync();
+      Directory(p.join(repository.path, 'core')).deleteSync();
 
       expect(
         () => const CoreBuilder().requestFor(
