@@ -77,7 +77,10 @@ final class LegacyGoChannel {
           final pending = _pending.remove(id);
           if (pending != null && !pending.isCompleted) {
             pending.completeError(
-              CoreMethodException(code: 'cancelled', message: '$method aborted'),
+              CoreMethodException(
+                code: 'cancelled',
+                message: '$method aborted',
+              ),
             );
           }
         }),

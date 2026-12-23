@@ -54,10 +54,7 @@ class CoreService extends CoreBackend {
       verifyPeerPid: system.isWindows,
     );
     final frameChannel = SocketFrameChannel(lifecycle.transport);
-    client = CoreClient(
-      frameChannel,
-      debug: kDebugMode,
-    );
+    client = CoreClient(frameChannel, debug: kDebugMode);
     return service = CoreService._(
       lifecycle: lifecycle,
       client: _useConcord ? client : null,

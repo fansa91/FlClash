@@ -300,7 +300,10 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Future<JsonMap?> proxyDefinition(String name) async {
-    final res = await channel.call('proxy.definition', arguments: {'name': name});
+    final res = await channel.call(
+      'proxy.definition',
+      arguments: {'name': name},
+    );
     return res is Map ? Map<String, dynamic>.from(res) : null;
   }
 
@@ -329,7 +332,10 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Future<Map<int, String>> validateProxies(List<JsonMap> proxies) async {
-    final res = await channel.call('proxy.validate', arguments: {'proxies': proxies});
+    final res = await channel.call(
+      'proxy.validate',
+      arguments: {'proxies': proxies},
+    );
     if (res is Map) {
       return res.map((k, v) => MapEntry(int.parse(k.toString()), v.toString()));
     }
@@ -338,7 +344,10 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Future<Map<int, String>> validateFilters(List<String> filters) async {
-    final res = await channel.call('filter.validate', arguments: {'filters': filters});
+    final res = await channel.call(
+      'filter.validate',
+      arguments: {'filters': filters},
+    );
     if (res is Map) {
       return res.map((k, v) => MapEntry(int.parse(k.toString()), v.toString()));
     }
@@ -347,16 +356,25 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Future<List<JsonMap>> convertSubscription(String profilePath) async {
-    final res = await channel.call('proxy.convert', arguments: {'path': profilePath});
+    final res = await channel.call(
+      'proxy.convert',
+      arguments: {'path': profilePath},
+    );
     if (res is List) {
-      return res.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      return res
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
     }
     return const [];
   }
 
   @override
   Future<List<String>> encodeLinks(List<JsonMap> proxies) async {
-    final res = await channel.call('shareLink.encode', arguments: {'proxies': proxies});
+    final res = await channel.call(
+      'shareLink.encode',
+      arguments: {'proxies': proxies},
+    );
     if (res is List) {
       return res.map((e) => e.toString()).toList();
     }
@@ -365,7 +383,10 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Future<List<List<JsonMap>>> decodeLinks(List<String> lines) async {
-    final res = await channel.call('shareLink.decode', arguments: {'lines': lines});
+    final res = await channel.call(
+      'shareLink.decode',
+      arguments: {'lines': lines},
+    );
     if (res is List) {
       return res
           .whereType<List>()
@@ -399,7 +420,9 @@ final class GoCoreApi implements CoreApi {
   @override
   Future<ProviderInfo?> provider(String name) async {
     final res = await channel.call('provider.get', arguments: {'name': name});
-    return res is Map ? ProviderInfo.fromJson(Map<String, dynamic>.from(res)) : null;
+    return res is Map
+        ? ProviderInfo.fromJson(Map<String, dynamic>.from(res))
+        : null;
   }
 
   @override
@@ -407,15 +430,20 @@ final class GoCoreApi implements CoreApi {
       channel.call('provider.update', arguments: {'name': name});
 
   @override
-  Future<void> sideLoadProvider(String name, String data) =>
-      channel.call('provider.sideLoad', arguments: {'name': name, 'data': data});
+  Future<void> sideLoadProvider(String name, String data) => channel.call(
+    'provider.sideLoad',
+    arguments: {'name': name, 'data': data},
+  );
 
   @override
   Future<TextOutput> dumpRuleSet(
     String profilePath, {
     String? outputFile,
   }) async {
-    final res = await channel.call('ruleSet.dump', arguments: {'path': profilePath});
+    final res = await channel.call(
+      'ruleSet.dump',
+      arguments: {'path': profilePath},
+    );
     return TextOutput(text: res?.toString());
   }
 
@@ -604,7 +632,10 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Future<String> issueMitmCertificate(String host) async {
-    final res = await channel.call('mitm.issueCertificate', arguments: {'host': host});
+    final res = await channel.call(
+      'mitm.issueCertificate',
+      arguments: {'host': host},
+    );
     return res?.toString() ?? '';
   }
 
@@ -613,8 +644,10 @@ final class GoCoreApi implements CoreApi {
       channel.call('mitm.runScript', arguments: {'name': name}, timeout: guard);
 
   @override
-  Future<Object?> mitmExchanges(int connectionId) =>
-      channel.call('mitm.exchanges', arguments: {'connection-id': connectionId.toString()});
+  Future<Object?> mitmExchanges(int connectionId) => channel.call(
+    'mitm.exchanges',
+    arguments: {'connection-id': connectionId.toString()},
+  );
 
   @override
   Future<MitmQueryAnswer> mitmQuery({
@@ -674,7 +707,9 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Future<MeshPingResult> pingPeer(String addr, {required Duration timeout}) =>
-      throw UnsupportedError('Tailscale management is not supported on Go/mihomo backend');
+      throw UnsupportedError(
+        'Tailscale management is not supported on Go/mihomo backend',
+      );
 
   @override
   Future<UsageBatch> takeUsage() async => const UsageBatch();
@@ -693,7 +728,9 @@ final class GoCoreApi implements CoreApi {
     String language = '',
     required T Function(JsonMap answer) read,
   }) async {
-    throw UnsupportedError('MITM module loader is not supported on Go/mihomo backend');
+    throw UnsupportedError(
+      'MITM module loader is not supported on Go/mihomo backend',
+    );
   }
 
   @override
