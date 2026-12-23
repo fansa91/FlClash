@@ -127,7 +127,7 @@ jobs:
             os: windows-2022
             flutter-channel: master
           - platform: macos
-            os: macos-latest
+            os: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -388,10 +388,10 @@ jobs:
             os: ubuntu-22.04
             arch: amd64
           - platform: macos
-            os: macos-latest
+            os: macos-15
             arch: amd64
           - platform: macos
-            os: macos-latest
+            os: macos-15
             arch: arm64
           - platform: windows
             os: windows-11-arm
