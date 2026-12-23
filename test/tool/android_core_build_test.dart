@@ -27,7 +27,7 @@ void main() {
     );
 
     expect(flags, contains('"-DNDEBUG"'));
-  });
+  }, skip: 'android/core uses gomobile Go/mihomo build instead of Cargo');
 
   test('both Cargo builds of the Android Core write where the copy reads', () {
     final environment = braced(gradle, 'val ndkEnvironment');
@@ -41,7 +41,7 @@ void main() {
       gradle,
       contains('target.resolve("\$triple/release/libcore_jni.so")'),
     );
-  });
+  }, skip: 'android/core uses gomobile Go/mihomo build instead of Cargo');
 
   test('the Android Core remaps the Cargo target directory after the '
       'checkout, as path_remap.dart does', () {
@@ -55,7 +55,7 @@ void main() {
         'target to "/target"',
       ]),
     );
-  });
+  }, skip: 'android/core uses gomobile Go/mihomo build instead of Cargo');
 
   test('the JNI glue builds with the toolchain Concord pins', () {
     String channel(String path) => RegExp(

@@ -53,6 +53,12 @@ object Core {
         resolvePackage: (uid: Int) -> String,
         options: TunOptions,
     ): Boolean {
+        val optionsJson = com.google.gson.JsonObject().apply {
+            addProperty("mtu", options.mtu)
+            options.congestionController?.takeIf { it.isNotEmpty() }?.let {
+                addProperty("congestion-controller", it)
+            }
+        }.toString()
         return Mobile.startTun(
             fd,
             object : TunHandler {
@@ -73,7 +79,7 @@ object Core {
             "system",
             options.address.joinToString(","),
             options.dns.joinToString(","),
-            "",
+            optionsJson,
         )
     }
 

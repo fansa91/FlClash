@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:fl_clash/common/app_localizations.dart';
 import 'package:fl_clash/common/app_ports.dart';
 import 'package:fl_clash/core/api/channels/ffi_channel.dart';
+import 'package:fl_clash/core/api/core_client.dart';
 import 'package:fl_clash/core/api/errors.dart';
 import 'package:fl_clash/core/api/frame_channel.dart';
+import 'package:fl_clash/core/api/rpc_core_api.dart';
 import 'package:fl_clash/core/desktop/model.dart';
 import 'package:fl_clash/core/error_message.dart';
 import 'package:fl_clash/core/lib.dart';
@@ -124,7 +126,10 @@ void main() {
         library: () => const FakeConcordLibrary(refuseSend: true),
       );
       addTearDown(frames.close);
-      final backend = CoreLib.scoped(_FakeService(frames: frames));
+      final backend = CoreLib.scoped(
+        _FakeService(frames: frames),
+        api: RpcCoreApi(CoreClient(frames)),
+      );
       addTearDown(backend.close);
       await backend.start();
       final reason = backend.crashes.first;

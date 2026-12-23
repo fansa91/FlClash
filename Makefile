@@ -28,6 +28,7 @@ COMMENT_FILES = $(or $(FILES),$(shell git diff HEAD --name-only --diff-filter=d;
 	fmt fmt-check analyze test coverage lint hooks-test comment-density plugins-check setup-hooks-test \
 	rust-check changelog-verify check precommit \
 	core-build core-fmt core-check core-test core-sent-config core-gate core-schema \
+	go-core-build go-core-check go-core-test \
 	package package-android package-windows package-macos package-linux package-dry manifest \
 	run release-plan clean clean-core
 
