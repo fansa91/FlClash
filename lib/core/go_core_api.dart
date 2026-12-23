@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:fl_clash/common/constant.dart';
 import 'package:fl_clash/common/recipe.dart';
 import 'package:fl_clash/enum/enum.dart';
 
@@ -65,6 +64,7 @@ final class GoCoreApi implements CoreApi {
             dropped: 0,
           ));
         }
+      case 'routeChanged':
       case 'route':
         if (data is Map) {
           _route.add(RouteStampDto.fromJson(Map<String, dynamic>.from(data)));
@@ -76,9 +76,7 @@ final class GoCoreApi implements CoreApi {
           final url = m['url']?.toString() ?? '';
           final value = (m['value'] as num?)?.toInt() ?? -2;
           _events.add([
-            DelayEvent(
-              delay: DelayResult(name: name, url: url, value: value),
-            ),
+            DelayEvent(DelayResult(name: name, url: url, value: value)),
           ]);
         }
       default:
@@ -169,6 +167,13 @@ final class GoCoreApi implements CoreApi {
   // 2. Config & profiles
   // ---------------------------------------------------------------------------
 
+  static Map<String, Object?> _encodeCoreOptions(CoreOptionsArg options) => {
+    'test-url': options.testUrl,
+    'skip-cert-verify': options.skipCertVerify,
+    'delay-test-timeout': options.delayTestTimeout,
+    'mitm-capture': options.mitmCapture,
+  };
+
   @override
   Future<ConfigApplyResult> applyConfig({
     required ApplyProfile profile,
@@ -178,11 +183,16 @@ final class GoCoreApi implements CoreApi {
     required JsonMap tailscaleInbound,
     int? generation,
   }) async {
+    final base = switch (profile) {
+      ComposeProfile(:final recipe) => {'path': recipe.source, 'overlay': ''},
+      FallbackProfile() => null,
+    };
     await channel.call(
       'config.setup',
       arguments: {
+        'base': ?base,
         'selected-map': selection,
-        'options': options.toJson(),
+        'options': _encodeCoreOptions(options),
       },
     );
     _status = const EngineStatus(state: EngineState.configured);
@@ -192,7 +202,34 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Future<int> patchConfig(ConfigPatch patch, {int? generation}) async {
-    await channel.call('config.update', arguments: patch.toJson());
+    final arguments = <String, Object?>{
+      if (patch.tun case final tun?)
+        'tun': {
+          'enable': tun.enable,
+          'device': ?tun.device,
+          'auto-route': ?tun.autoRoute,
+        },
+      'allow-lan': ?patch.allowLan,
+      'mixed-port': ?patch.mixedPort,
+      'find-process-mode': ?patch.findProcessMode,
+      'mode': ?patch.mode,
+      'log-level': ?patch.logLevel?.name,
+      'ipv6': ?patch.ipv6,
+      'tcp-concurrent': ?patch.tcpConcurrent,
+      if (patch.host case final host?) ...{
+        'external-controller': host.externalController,
+        'secret': host.secret,
+      },
+      'unified-delay': ?patch.unifiedDelay,
+      'authentication': ?patch.authentication,
+      'geo-auto-update': ?patch.geoAutoUpdate,
+      'geo-update-interval': ?patch.geoUpdateInterval,
+      if (patch.geoxUrl != null && patch.geoxUrl!.isNotEmpty)
+        'geox-url': patch.geoxUrl,
+      if (patch.options case final options?)
+        'options': _encodeCoreOptions(options),
+    };
+    await channel.call('config.update', arguments: arguments);
     return ++_seq;
   }
 
@@ -221,7 +258,7 @@ final class GoCoreApi implements CoreApi {
   }) async {
     final res = await channel.call(
       'config.decrypt',
-      arguments: {'path': profilePath, 'key': key},
+      arguments: {'path': profilePath, 'age-secret-key': key},
     );
     return TextOutput(text: res?.toString());
   }
@@ -432,8 +469,9 @@ final class GoCoreApi implements CoreApi {
           }
         });
       },
-      onCancel: () {
+      onCancel: () async {
         timer?.cancel();
+        await controller.close();
       },
     );
     return controller.stream;
@@ -473,7 +511,7 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Stream<List<LogEntry>> watchLogs({LogLevel level = LogLevel.debug}) {
-    unawaited(channel.call('log.start').catchError((_) {}));
+    unawaited(channel.call('log.start').catchError((_) => null));
     return _logs.stream;
   }
 
@@ -482,7 +520,11 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Stream<RouteStampDto> watchRoute() {
-    unawaited(channel.call('route.watch', arguments: {'watch': true}).catchError((_) {}));
+    unawaited(
+      channel
+          .call('route.watch', arguments: {'watch': true})
+          .catchError((_) => null),
+    );
     return _route.stream;
   }
 

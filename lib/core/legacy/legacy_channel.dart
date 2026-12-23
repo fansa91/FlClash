@@ -58,11 +58,11 @@ final class LegacyGoChannel {
     final payload = <String, Object?>{
       'id': id,
       'method': method,
-      if (arguments != null) 'arguments': arguments,
+      'arguments': ?arguments,
     };
 
     try {
-      await frames.send(Uint8List.fromList(_encoder.convert(payload)));
+      frames.send(Uint8List.fromList(_encoder.convert(payload)));
     } catch (error, stackTrace) {
       _pending.remove(id);
       if (!completer.isCompleted) {
@@ -71,14 +71,18 @@ final class LegacyGoChannel {
       return completer.future;
     }
 
-    abort?.whenComplete(() {
-      final pending = _pending.remove(id);
-      if (pending != null && !pending.isCompleted) {
-        pending.completeError(
-          CoreMethodException(code: 'cancelled', message: '$method aborted'),
-        );
-      }
-    });
+    if (abort != null) {
+      unawaited(
+        abort.whenComplete(() {
+          final pending = _pending.remove(id);
+          if (pending != null && !pending.isCompleted) {
+            pending.completeError(
+              CoreMethodException(code: 'cancelled', message: '$method aborted'),
+            );
+          }
+        }),
+      );
+    }
 
     final effectiveTimeout = timeout ?? defaultTimeout;
     return completer.future.timeout(
