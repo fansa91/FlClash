@@ -5,6 +5,6 @@ core_dir: core
 core_name: FlClashCore
 output_dir: libclash
 concord_dir: concord
-core_bundle_id: com.follow.clash.core
-product_name: FlClash
+core_bundle_id: com.follow.clashx.core
+product_name: FlClashX
 helper_dir: services/helper
