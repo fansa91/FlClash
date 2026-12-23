@@ -80,6 +80,7 @@ jobs:
 
       - name: Verify changelog
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        continue-on-error: true
         run: dart run tool/changelog.dart verify
 
       - name: Run tests

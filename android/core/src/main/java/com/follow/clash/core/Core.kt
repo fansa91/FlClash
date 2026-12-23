@@ -98,6 +98,11 @@ object Core {
         )
     }
 
+    fun watchTunFault(
+        @Suppress("UNUSED_PARAMETER") onLost: () -> Unit,
+        @Suppress("UNUSED_PARAMETER") onFault: (String) -> Unit,
+    ): AutoCloseable = AutoCloseable {}
+
     fun watchTraffic(
         onlyProxy: Boolean,
         @Suppress("UNUSED_PARAMETER") onLost: () -> Unit,
