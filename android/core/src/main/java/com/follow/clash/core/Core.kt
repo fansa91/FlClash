@@ -7,17 +7,35 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
 
+data class TunOptions(
+    val mtu: Int,
+    val address: List<String>,
+    val dns: List<String>,
+    val congestionController: String?,
+)
+
+/**
+ * Bridges upstream's Android `Core` Kotlin contract to the Go/mihomo `gomobile`
+ * bindings (`core/mobile` -> `libclash.so`) on `feat/prism-ui-go-core`.
+ */
 object Core {
-    /** Loads the Go library and runs its package init, which the first call otherwise pays for. */
     fun load() = Mobile.touch()
 
     fun forceGC() = Mobile.forceGC()
 
     fun setMitmPressure(level: Int) = Mobile.setMitmPressure(level)
 
-    fun updateDNS(
-        dns: String,
-    ) = Mobile.updateDns(dns)
+    fun updateDNS(dns: String) = Mobile.updateDns(dns)
+
+    fun updateNetwork(dns: List<String>?, interfaceChanged: Boolean): Boolean {
+        if (dns != null) {
+            Mobile.updateDns(dns.joinToString(","))
+        }
+        if (interfaceChanged) {
+            Mobile.resetNetwork()
+        }
+        return true
+    }
 
     fun resetNetwork() = Mobile.resetNetwork()
 
@@ -33,10 +51,7 @@ object Core {
         protect: (Int) -> Boolean,
         resolveUid: (protocol: Int, source: InetSocketAddress, target: InetSocketAddress) -> Int,
         resolvePackage: (uid: Int) -> String,
-        stack: String,
-        address: String,
-        dns: String,
-        options: String,
+        options: TunOptions,
     ): Boolean {
         return Mobile.startTun(
             fd,
@@ -47,22 +62,26 @@ object Core {
                     protocol: Int,
                     source: String,
                     target: String,
-                ): Int {
-                    return resolveUid(
-                        protocol,
-                        parseInetSocketAddress(source),
-                        parseInetSocketAddress(target),
-                    )
-                }
+                ): Int = resolveUid(
+                    protocol,
+                    parseInetSocketAddress(source),
+                    parseInetSocketAddress(target),
+                )
 
                 override fun resolvePackage(uid: Int): String = resolvePackage(uid)
             },
-            stack,
-            address,
-            dns,
-            options,
+            "system",
+            options.address.joinToString(","),
+            options.dns.joinToString(","),
+            "",
         )
     }
+
+    fun stopTun() = Mobile.stopTun()
+
+    fun startListener(): Result<Unit> = runCatching { Mobile.startListener() }
+
+    fun stopListener() = Mobile.stopListener()
 
     fun invokeMethod(
         data: String,
@@ -82,22 +101,29 @@ object Core {
     fun quickSetup(
         initParamsString: String,
         setupParamsString: String,
-        callback: (result: String?) -> Unit,
+        @Suppress("UNUSED_PARAMETER") trustsCa: ((ByteArray) -> Boolean)? = null,
+        callback: (error: Throwable?) -> Unit,
     ) {
         Mobile.quickSetup(
             initParamsString,
             setupParamsString,
-            ResultHandler { result -> callback(result?.decodeToString()) },
+            ResultHandler { result ->
+                val text = result?.decodeToString().orEmpty()
+                callback(if (text.isEmpty()) null else IllegalStateException(text))
+            },
         )
     }
 
-    fun stopTun() = Mobile.stopTun()
+    fun getTraffic(onlyStatisticsProxy: Boolean): String =
+        Mobile.getTraffic(onlyStatisticsProxy)
 
-    fun startListener() = Mobile.startListener()
+    fun getTotalTraffic(onlyStatisticsProxy: Boolean): String =
+        Mobile.getTotalTraffic(onlyStatisticsProxy)
 
-    fun stopListener() = Mobile.stopListener()
+    // Concord-only usage collector hooks (no-op on Go/mihomo backend)
+    fun takeUsage(): String = "{\"id\":0,\"entries\":[]}"
 
-    fun getTraffic(onlyStatisticsProxy: Boolean): String = Mobile.getTraffic(onlyStatisticsProxy)
+    fun ackUsage(@Suppress("UNUSED_PARAMETER") id: Long) = Unit
 
-    fun getTotalTraffic(onlyStatisticsProxy: Boolean): String = Mobile.getTotalTraffic(onlyStatisticsProxy)
+    fun stopUsage() = Unit
 }
