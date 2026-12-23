@@ -6,3 +6,7 @@
 	path = concord
 	url = git@github.com:concord-net/concord.git
 	branch = main
+[submodule "core/Clash.Meta"]
+	path = core/Clash.Meta
+	url = https://github.com/fansa91/mihomo.git
+	branch = flclash
