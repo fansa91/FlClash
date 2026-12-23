@@ -16,6 +16,10 @@ import 'desktop/model.dart';
 import 'desktop/privilege.dart';
 import 'desktop/transport.dart';
 import 'error_message.dart';
+import 'go_core_api.dart';
+import 'legacy/legacy_channel.dart';
+
+const bool _useConcord = bool.fromEnvironment('USE_CONCORD');
 
 class CoreService extends CoreBackend {
   static CoreService? _instance;
@@ -45,18 +49,21 @@ class CoreService extends CoreBackend {
         helperReady: () => helperClient.readiness(),
         awaitHelper: waitForHelperService,
       ),
-      greet: () => client.ready(),
+      greet: () => _useConcord ? client.ready() : Future<void>.value(),
       helperDemand: () => service.helperDemand(),
       verifyPeerPid: system.isWindows,
     );
+    final frameChannel = SocketFrameChannel(lifecycle.transport);
     client = CoreClient(
-      SocketFrameChannel(lifecycle.transport),
+      frameChannel,
       debug: kDebugMode,
     );
     return service = CoreService._(
       lifecycle: lifecycle,
-      client: client,
-      api: RpcCoreApi(client),
+      client: _useConcord ? client : null,
+      api: _useConcord
+          ? RpcCoreApi(client)
+          : GoCoreApi(LegacyGoChannel(frameChannel)),
     );
   }
 

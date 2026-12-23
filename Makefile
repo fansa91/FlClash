@@ -164,6 +164,19 @@ core-gate: core-check core-test core-sent-config ## The full Concord gate: also 
 core-schema: ## Rewrite concord/schema/ after an API or config change
 	cd concord && $(CARGO) xtask schema
 
+##@ Go/mihomo core (feat/prism-ui-go-core)
+
+go-core-build: ## Build the Go/mihomo desktop Core binary
+	cd core && go build -o ../libclash/FlClashCore ./cmd/core
+
+go-core-check: ## gofmt and go vet the Go/mihomo core wrapper
+	cd core && files="$$(gofmt -l ./*.go ./cmd ./mobile ./platform ./timezone ./tun)"; \
+		test -z "$$files" || { echo "$$files" >&2; exit 1; }
+	cd core && CGO_ENABLED=0 go vet . ./cmd/...
+
+go-core-test: ## go test the Go/mihomo core wrapper without cgo
+	cd core && CGO_ENABLED=0 go test -count=1 .
+
 ##@ Package
 
 package: ## Package this host into dist/; ARCH=, FORM=, DRY=1, APP_ENV=, TAG=

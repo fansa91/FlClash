@@ -15,6 +15,10 @@ import 'api/rpc_core_api.dart';
 import 'backend.dart';
 import 'desktop/model.dart';
 import 'error_message.dart';
+import 'go_core_api.dart';
+import 'legacy/legacy_channel.dart';
+
+const bool _useConcord = bool.fromEnvironment('USE_CONCORD');
 
 class CoreLib extends CoreBackend {
   static CoreLib? _instance;
@@ -36,7 +40,11 @@ class CoreLib extends CoreBackend {
 
   @visibleForTesting
   CoreLib.scoped(this._service, {CoreApi? api})
-    : api = api ?? RpcCoreApi(CoreClient(_service.frames)) {
+    : api =
+          api ??
+          (_useConcord
+              ? RpcCoreApi(CoreClient(_service.frames))
+              : GoCoreApi(LegacyGoChannel(_service.frames))) {
     _watchSession();
   }
 

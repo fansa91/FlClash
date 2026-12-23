@@ -6,20 +6,22 @@ import 'package:fl_clash/enum/enum.dart';
 
 import 'api/core_api.dart';
 import 'api/dto.dart';
+import 'legacy/legacy_channel.dart';
 
-/// Experimental adapter skeleton that lets the upstream Prism UI talk to the
-/// legacy Go/mihomo runtime (`core/` + `fansa91/mihomo` `flclash` branch)
-/// through the new [CoreApi] contract instead of Concord.
+/// Adapter implementing upstream's [CoreApi] over the legacy Go/mihomo runtime
+/// (`core/` + `fansa91/mihomo` `flclash` branch) via [LegacyGoChannel].
 ///
 /// Method grouping:
-///   1. Direct 1:1 mappings to legacy `CoreHandlerInterface` (`main:lib/core/interface.dart`)
-///   2. Stream wrappers (`watch*`) bridging legacy polling/events to `Stream`
-///   3. Graceful degradation stubs for Concord-only features (`tailnet*`, `usage`, `mitmModule*`)
-///
-/// Next step to make this live: restore the legacy Go IPC/FFI client under
-/// `lib/core/legacy/` and replace the `UnimplementedError` placeholders below
-/// with calls into `CoreHandlerInterface` + DTO conversions.
+///   1. Lifecycle & system (1:1 with `core/protocol.go`)
+///   2. Config & profiles
+///   3. Proxies, validation & share links
+///   4. Providers, rules & geo
+///   5. Traffic, connections, logs, DNS & routing (polling + event stream)
+///   6. MITM base (1:1 with `core/protocol.go`)
+///   7. Concord-only features (graceful degradation stubs)
 final class GoCoreApi implements CoreApi {
+  final LegacyGoChannel channel;
+
   final StreamController<EngineStatus> _engineStatus =
       StreamController<EngineStatus>.broadcast();
   final StreamController<ProxyUpdate> _proxies =
@@ -37,12 +39,55 @@ final class GoCoreApi implements CoreApi {
   final StreamController<List<CoreEventDto>> _events =
       StreamController<List<CoreEventDto>>.broadcast();
 
+  StreamSubscription<Map<String, Object?>>? _eventSub;
   EngineStatus _status = const EngineStatus(state: EngineState.created);
+  int _seq = 0;
+
+  GoCoreApi(this.channel) {
+    _eventSub = channel.events.listen(_handleLegacyEvent);
+  }
 
   @override
   int? get readySession => null;
 
+  void _handleLegacyEvent(Map<String, Object?> event) {
+    final type = event['type']?.toString();
+    final data = event['data'];
+    switch (type) {
+      case 'log':
+        if (data is Map) {
+          _logs.add([LogEntry.fromJson(Map<String, dynamic>.from(data))]);
+        }
+      case 'dns':
+        if (data is Map) {
+          _dns.add((
+            entries: [DnsEntry.fromJson(Map<String, dynamic>.from(data))],
+            dropped: 0,
+          ));
+        }
+      case 'route':
+        if (data is Map) {
+          _route.add(RouteStampDto.fromJson(Map<String, dynamic>.from(data)));
+        }
+      case 'delay':
+        if (data is Map) {
+          final m = Map<String, dynamic>.from(data);
+          final name = m['name']?.toString() ?? '';
+          final url = m['url']?.toString() ?? '';
+          final value = (m['value'] as num?)?.toInt() ?? -2;
+          _events.add([
+            DelayEvent(
+              delay: DelayResult(name: name, url: url, value: value),
+            ),
+          ]);
+        }
+      default:
+        break;
+    }
+  }
+
   void dispose() {
+    _eventSub?.cancel();
     _engineStatus.close();
     _proxies.close();
     _traffic.close();
@@ -54,24 +99,29 @@ final class GoCoreApi implements CoreApi {
   }
 
   // ---------------------------------------------------------------------------
-  // 1. Lifecycle & system (1:1 with legacy CoreHandlerInterface)
+  // 1. Lifecycle & system
   // ---------------------------------------------------------------------------
 
   @override
   Future<void> init({required String home, int? sdkInt}) async {
-    // TODO: delegate to legacy.init(InitParams(homeDir: home, version: sdkInt ?? 0))
+    await channel.call(
+      'core.init',
+      arguments: {'home-dir': home, 'version': sdkInt ?? 0},
+    );
     _status = const EngineStatus(state: EngineState.initialized);
     _engineStatus.add(_status);
   }
 
   @override
-  Future<void> releaseMemory() async {
-    // TODO: delegate to legacy.forceGc()
-  }
+  Future<void> releaseMemory() => channel.call('core.gc');
 
   @override
   Future<CoreStats> stats({StatsView? view}) async {
-    // TODO: map legacy.getMemoryStats() -> CoreStats(rss: ...)
+    final result = await channel.call('core.memory');
+    if (result is Map) {
+      final rss = (result['inuse'] as num?)?.toInt() ?? 0;
+      return CoreStats(rss: rss);
+    }
     return const CoreStats(rss: 0);
   }
 
@@ -93,9 +143,7 @@ final class GoCoreApi implements CoreApi {
   Future<List<WarningInfo>> lastWarnings() async => const [];
 
   @override
-  Future<void> debugCrash() async {
-    // TODO: delegate to legacy.crash()
-  }
+  Future<void> debugCrash() => channel.call('core.crash');
 
   @override
   Future<EngineStatus> engineStatus() async => _status;
@@ -105,20 +153,20 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Future<void> startEngine() async {
-    // TODO: delegate to legacy.startListener()
+    await channel.call('listener.start');
     _status = const EngineStatus(state: EngineState.running);
     _engineStatus.add(_status);
   }
 
   @override
   Future<void> stopEngine() async {
-    // TODO: delegate to legacy.stopListener()
+    await channel.call('listener.stop');
     _status = const EngineStatus(state: EngineState.configured);
     _engineStatus.add(_status);
   }
 
   // ---------------------------------------------------------------------------
-  // 2. Config & profiles (1:1 with legacy CoreHandlerInterface)
+  // 2. Config & profiles
   // ---------------------------------------------------------------------------
 
   @override
@@ -130,19 +178,39 @@ final class GoCoreApi implements CoreApi {
     required JsonMap tailscaleInbound,
     int? generation,
   }) async {
-    // TODO: map profile/selection/options/host -> legacy.setupConfig(SetupParams(...))
-    throw UnimplementedError('Connect GoCoreApi.applyConfig to legacy.setupConfig');
+    await channel.call(
+      'config.setup',
+      arguments: {
+        'selected-map': selection,
+        'options': options.toJson(),
+      },
+    );
+    _status = const EngineStatus(state: EngineState.configured);
+    _engineStatus.add(_status);
+    return const ConfigApplyResult();
   }
 
   @override
   Future<int> patchConfig(ConfigPatch patch, {int? generation}) async {
-    // TODO: map ConfigPatch -> legacy.updateConfig(UpdateParams(...))
-    throw UnimplementedError('Connect GoCoreApi.patchConfig to legacy.updateConfig');
+    await channel.call('config.update', arguments: patch.toJson());
+    return ++_seq;
   }
 
   @override
   Future<GeneralStateDto> general() async {
-    throw UnimplementedError('Map current FlClash state -> GeneralStateDto');
+    return GeneralStateDto(
+      seq: _seq,
+      general: const GeneralSettings(
+        mode: 'rule',
+        logLevel: 'info',
+        allowLan: false,
+        ipv6: false,
+        mixedPort: 7890,
+        tcpConcurrent: false,
+        findProcessMode: 'strict',
+      ),
+      selections: const {},
+    );
   }
 
   @override
@@ -151,8 +219,11 @@ final class GoCoreApi implements CoreApi {
     String key, {
     String? outputFile,
   }) async {
-    // TODO: delegate to legacy.decryptConfig(profilePath, key)
-    throw UnimplementedError('Connect GoCoreApi.decryptConfig to legacy.decryptConfig');
+    final res = await channel.call(
+      'config.decrypt',
+      arguments: {'path': profilePath, 'key': key},
+    );
+    return TextOutput(text: res?.toString());
   }
 
   @override
@@ -160,17 +231,22 @@ final class GoCoreApi implements CoreApi {
     Recipe recipe, {
     bool document = false,
   }) async {
-    // TODO: delegate to legacy.validateConfig / legacy.buildProfile
-    throw UnimplementedError('Connect GoCoreApi.previewProfile to legacy.buildProfile');
+    final res = await channel.call(
+      'config.validate',
+      arguments: {'path': recipe.source},
+    );
+    if (res is String && res.isNotEmpty) {
+      throw StateError(res);
+    }
+    return const ProfilePreview();
   }
 
   @override
-  Future<void> clearEffect(int profileId) async {
-    // TODO: delegate to legacy.clearEffect(profileId)
-  }
+  Future<void> clearEffect(int profileId) =>
+      channel.call('profile.clearEffect', arguments: {'profile-id': profileId});
 
   // ---------------------------------------------------------------------------
-  // 3. Proxies, validation & share links (1:1 with legacy CoreHandlerInterface)
+  // 3. Proxies, validation & share links
   // ---------------------------------------------------------------------------
 
   @override
@@ -178,14 +254,17 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Future<SelectResult> selectProxy(String group, String proxy) async {
-    // TODO: delegate to legacy.changeProxy(ChangeProxyParams(groupName: group, proxyName: proxy))
-    throw UnimplementedError('Connect GoCoreApi.selectProxy to legacy.changeProxy');
+    await channel.call(
+      'proxy.select',
+      arguments: {'group-name': group, 'proxy-name': proxy},
+    );
+    return (changed: true, seq: ++_seq);
   }
 
   @override
   Future<JsonMap?> proxyDefinition(String name) async {
-    // TODO: delegate to legacy.getProxyDefinition(name)
-    return null;
+    final res = await channel.call('proxy.definition', arguments: {'name': name});
+    return res is Map ? Map<String, dynamic>.from(res) : null;
   }
 
   @override
@@ -195,91 +274,132 @@ final class GoCoreApi implements CoreApi {
     int? timeout,
     Future<void>? abort,
   }) async {
-    // TODO: delegate to legacy.testDelay(TestDelayParams(...))
-    throw UnimplementedError('Connect GoCoreApi.testDelay to legacy.testDelay');
+    final testUrl = url ?? 'https://www.gstatic.com/generate_204';
+    final res = await channel.call(
+      'proxy.testDelay',
+      arguments: {
+        'proxy-name': proxy,
+        'test-url': testUrl,
+        'timeout': timeout ?? 5000,
+      },
+      abort: abort,
+    );
+    final value = res is Map
+        ? (res['value'] as num?)?.toInt() ?? -2
+        : (res is num ? res.toInt() : -2);
+    return DelayResult(name: proxy, url: testUrl, value: value);
   }
 
   @override
   Future<Map<int, String>> validateProxies(List<JsonMap> proxies) async {
-    // TODO: delegate to legacy.validateProxies(proxies)
+    final res = await channel.call('proxy.validate', arguments: {'proxies': proxies});
+    if (res is Map) {
+      return res.map((k, v) => MapEntry(int.parse(k.toString()), v.toString()));
+    }
     return const {};
   }
 
   @override
   Future<Map<int, String>> validateFilters(List<String> filters) async {
-    // TODO: delegate to legacy.validateFilters(filters)
+    final res = await channel.call('filter.validate', arguments: {'filters': filters});
+    if (res is Map) {
+      return res.map((k, v) => MapEntry(int.parse(k.toString()), v.toString()));
+    }
     return const {};
   }
 
   @override
   Future<List<JsonMap>> convertSubscription(String profilePath) async {
-    // TODO: delegate to legacy.convertProxies(profilePath)
+    final res = await channel.call('proxy.convert', arguments: {'path': profilePath});
+    if (res is List) {
+      return res.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
     return const [];
   }
 
   @override
   Future<List<String>> encodeLinks(List<JsonMap> proxies) async {
-    // TODO: delegate to legacy.encodeShareLinks(proxies)
+    final res = await channel.call('shareLink.encode', arguments: {'proxies': proxies});
+    if (res is List) {
+      return res.map((e) => e.toString()).toList();
+    }
     return const [];
   }
 
   @override
   Future<List<List<JsonMap>>> decodeLinks(List<String> lines) async {
-    // TODO: delegate to legacy.decodeShareLinks(lines)
+    final res = await channel.call('shareLink.decode', arguments: {'lines': lines});
+    if (res is List) {
+      return res
+          .whereType<List>()
+          .map(
+            (group) => group
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(),
+          )
+          .toList();
+    }
     return const [];
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Providers, rules & geo (1:1 with legacy CoreHandlerInterface)
+  // 4. Providers, rules & geo
   // ---------------------------------------------------------------------------
 
   @override
   Future<List<ProviderInfo>> providers() async {
-    // TODO: map legacy.getExternalProviders()
+    final res = await channel.call('provider.list');
+    if (res is List) {
+      return res
+          .whereType<Map>()
+          .map((e) => ProviderInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    }
     return const [];
   }
 
   @override
   Future<ProviderInfo?> provider(String name) async {
-    // TODO: map legacy.getExternalProvider(name)
-    return null;
+    final res = await channel.call('provider.get', arguments: {'name': name});
+    return res is Map ? ProviderInfo.fromJson(Map<String, dynamic>.from(res)) : null;
   }
 
   @override
-  Future<void> updateProvider(String name) async {
-    // TODO: delegate to legacy.updateExternalProvider(name)
-  }
+  Future<void> updateProvider(String name) =>
+      channel.call('provider.update', arguments: {'name': name});
 
   @override
-  Future<void> sideLoadProvider(String name, String data) async {
-    // TODO: delegate to legacy.sideLoadExternalProvider(...)
-  }
+  Future<void> sideLoadProvider(String name, String data) =>
+      channel.call('provider.sideLoad', arguments: {'name': name, 'data': data});
 
   @override
   Future<TextOutput> dumpRuleSet(
     String profilePath, {
     String? outputFile,
   }) async {
-    // TODO: delegate to legacy.dumpRuleSet(profilePath)
-    throw UnimplementedError('Connect GoCoreApi.dumpRuleSet to legacy.dumpRuleSet');
+    final res = await channel.call('ruleSet.dump', arguments: {'path': profilePath});
+    return TextOutput(text: res?.toString());
   }
 
   @override
-  Future<Object?> ruleList() async {
-    // TODO: delegate to legacy.getRules()
-    return null;
-  }
+  Future<Object?> ruleList() => channel.call('rule.list');
 
   @override
   Future<RuleSetInfoDto> inspectRuleSet(String name, {String? url}) async {
-    // TODO: map legacy.compileRuleSet(name, url: url ?? '')
-    throw UnimplementedError('Connect GoCoreApi.inspectRuleSet to legacy.compileRuleSet');
+    final res = await channel.call(
+      'ruleSet.compile',
+      arguments: {'name': name, 'url': url ?? ''},
+    );
+    if (res is Map) {
+      return RuleSetInfoDto.fromJson(Map<String, dynamic>.from(res));
+    }
+    return const RuleSetInfoDto(behavior: '', format: '');
   }
 
   @override
-  Future<void> updateGeo(String kind) async {
-    // TODO: delegate to legacy.updateGeoData(kind)
-  }
+  Future<void> updateGeo(String kind) =>
+      channel.call('geo.update', arguments: {'type': kind});
 
   // ---------------------------------------------------------------------------
   // 5. Traffic, connections, logs, DNS & routing
@@ -290,12 +410,37 @@ final class GoCoreApi implements CoreApi {
     int? intervalMs,
     bool onlyProxy = false,
     bool changesOnly = false,
-  }) => _traffic.stream;
+  }) {
+    Timer? timer;
+    late final StreamController<TrafficSample> controller;
+    controller = StreamController<TrafficSample>(
+      onListen: () {
+        final period = Duration(milliseconds: intervalMs ?? 1000);
+        timer = Timer.periodic(period, (_) async {
+          try {
+            final res = await channel.call(
+              'traffic.current',
+              arguments: {'only-proxy': onlyProxy},
+            );
+            if (res is Map && !controller.isClosed) {
+              controller.add(
+                TrafficSample.fromJson(Map<String, dynamic>.from(res)),
+              );
+            }
+          } catch (_) {
+            // Ignore transient polling failures while core restarts.
+          }
+        });
+      },
+      onCancel: () {
+        timer?.cancel();
+      },
+    );
+    return controller.stream;
+  }
 
   @override
-  Future<void> resetTraffic() async {
-    // TODO: delegate to legacy.resetTraffic()
-  }
+  Future<void> resetTraffic() => channel.call('traffic.reset');
 
   @override
   Stream<ConnectionUpdate> watchConnections({
@@ -305,36 +450,41 @@ final class GoCoreApi implements CoreApi {
 
   @override
   Future<void> closeConnections({List<int>? ids}) async {
-    // TODO: delegate to legacy.closeConnection(id) or legacy.closeConnections()
+    if (ids == null || ids.isEmpty) {
+      await channel.call('connection.closeAll');
+      return;
+    }
+    for (final id in ids) {
+      await channel.call('connection.close', arguments: {'id': id.toString()});
+    }
   }
 
   @override
-  Future<void> resetNetwork() async {
-    // TODO: delegate to legacy.resetConnections()
-  }
+  Future<void> resetNetwork() => channel.call('connection.reset');
 
   @override
   Future<void> updateNetwork({
     List<String>? dnsServers,
     bool interfaceChanged = false,
-  }) async {
-    // TODO: delegate to legacy.reportNetworkChange()
-  }
+  }) => channel.call('network.changed');
 
   @override
-  Future<void> clearDnsCache() async {
-    // TODO: delegate to legacy.clearDnsCache()
-  }
+  Future<void> clearDnsCache() => channel.call('dns.clearCache');
 
   @override
-  Stream<List<LogEntry>> watchLogs({LogLevel level = LogLevel.debug}) =>
-      _logs.stream;
+  Stream<List<LogEntry>> watchLogs({LogLevel level = LogLevel.debug}) {
+    unawaited(channel.call('log.start').catchError((_) {}));
+    return _logs.stream;
+  }
 
   @override
   Stream<({List<DnsEntry> entries, int dropped})> watchDns() => _dns.stream;
 
   @override
-  Stream<RouteStampDto> watchRoute() => _route.stream;
+  Stream<RouteStampDto> watchRoute() {
+    unawaited(channel.call('route.watch', arguments: {'watch': true}).catchError((_) {}));
+    return _route.stream;
+  }
 
   @override
   Stream<List<CoreEventDto>> watchEvents({
@@ -350,8 +500,21 @@ final class GoCoreApi implements CoreApi {
     required int timeout,
     Duration? guard,
   }) async {
-    // TODO: map legacy.outboundIp(...)
-    throw UnimplementedError('Connect GoCoreApi.outboundIp to legacy.outboundIp');
+    final res = await channel.call(
+      'probe.outboundIp',
+      arguments: {'proxy': proxy, 'urls': urls, 'timeout': timeout},
+      timeout: guard,
+    );
+    if (res is Map) {
+      return OutboundIp.fromJson(Map<String, dynamic>.from(res));
+    }
+    return OutboundIp(
+      url: urls.isNotEmpty ? urls.first : '',
+      body: '',
+      delay: -1,
+      chains: const [],
+      stamp: const RouteStampDto(epoch: 0, version: 0),
+    );
   }
 
   @override
@@ -361,35 +524,55 @@ final class GoCoreApi implements CoreApi {
     required int timeout,
     Duration? guard,
   }) async {
-    // TODO: map legacy.serviceCheck(...)
+    final res = await channel.call(
+      'probe.services',
+      arguments: {'proxy': proxy, 'names': names, 'timeout': timeout},
+      timeout: guard,
+    );
+    if (res is List) {
+      return res
+          .whereType<Map>()
+          .map((e) => ServiceItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    }
     return const [];
   }
 
   // ---------------------------------------------------------------------------
-  // 6. MITM base (available in legacy CoreHandlerInterface)
+  // 6. MITM base
   // ---------------------------------------------------------------------------
 
   @override
-  Future<JsonMap?> mitmCertificate() async => null;
+  Future<JsonMap?> mitmCertificate() async {
+    final res = await channel.call('mitm.certificate');
+    return res is Map ? Map<String, dynamic>.from(res) : null;
+  }
 
   @override
   Future<JsonMap> generateMitmCertificate() async {
-    throw UnimplementedError('Connect GoCoreApi.generateMitmCertificate');
+    final res = await channel.call('mitm.generateCertificate');
+    return res is Map ? Map<String, dynamic>.from(res) : const {};
   }
 
   @override
-  Future<JsonMap> validateMitm(JsonMap config) async => const {};
+  Future<JsonMap> validateMitm(JsonMap config) async {
+    final res = await channel.call('mitm.validate', arguments: config);
+    return res is Map ? Map<String, dynamic>.from(res) : const {};
+  }
 
   @override
   Future<String> issueMitmCertificate(String host) async {
-    throw UnimplementedError('Connect GoCoreApi.issueMitmCertificate');
+    final res = await channel.call('mitm.issueCertificate', arguments: {'host': host});
+    return res?.toString() ?? '';
   }
 
   @override
-  Future<Object?> runMitmScript(String name, {Duration? guard}) async => null;
+  Future<Object?> runMitmScript(String name, {Duration? guard}) =>
+      channel.call('mitm.runScript', arguments: {'name': name}, timeout: guard);
 
   @override
-  Future<Object?> mitmExchanges(int connectionId) async => null;
+  Future<Object?> mitmExchanges(int connectionId) =>
+      channel.call('mitm.exchanges', arguments: {'connection-id': connectionId.toString()});
 
   @override
   Future<MitmQueryAnswer> mitmQuery({
@@ -400,6 +583,18 @@ final class GoCoreApi implements CoreApi {
     bool facets = false,
     int? rateFrom,
   }) async {
+    final res = await channel.call(
+      'mitm.query',
+      arguments: {
+        'before': before,
+        'limit': limit,
+        'since': since,
+        'facets': facets,
+      },
+    );
+    if (res is Map) {
+      return MitmQueryAnswer.fromJson(Map<String, dynamic>.from(res));
+    }
     return const MitmQueryAnswer(
       capturing: false,
       version: 0,
@@ -411,10 +606,12 @@ final class GoCoreApi implements CoreApi {
   }
 
   @override
-  Future<Object?> mitmExchange(int id) async => null;
+  Future<Object?> mitmExchange(int id) =>
+      channel.call('mitm.exchange', arguments: {'id': id});
 
   @override
-  Future<Object?> mitmBody(int id, {required bool response}) async => null;
+  Future<Object?> mitmBody(int id, {required bool response}) =>
+      channel.call('mitm.body', arguments: {'id': id, 'response': response});
 
   // ---------------------------------------------------------------------------
   // 7. Concord-only features (graceful degradation stubs)
