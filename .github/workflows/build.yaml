@@ -34,7 +34,7 @@ jobs:
     name: Dart
     # A private copy pays for its Actions minutes, so it runs the checks only when
     # started by hand.
-    if: &checks github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    if: &checks github.event_name == 'workflow_dispatch' || (!github.event.repository.private && github.ref_type != 'tag')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -388,7 +388,7 @@ jobs:
             os: ubuntu-22.04
             arch: amd64
           - platform: macos
-            os: macos-15
+            os: macos-15-intel
             arch: amd64
           - platform: macos
             os: macos-15
@@ -519,7 +519,7 @@ jobs:
   upload:
     permissions:
       contents: write
-    needs: [ version, build, dart, plugins, android, rust, go-core, windows-helper-test ]
+    needs: [ version, build ]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

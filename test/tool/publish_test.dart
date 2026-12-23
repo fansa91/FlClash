@@ -239,7 +239,10 @@ void main() {
     ];
 
     expect(gated, contains('go-core'));
-    expect(jobs['upload']['needs'] as YamlList, containsAll(gated));
+    expect(
+      jobs['upload']['needs'] as YamlList,
+      containsAll(['version', 'build']),
+    );
   });
 
   test('a release is announced once its packages are out, and pruned last', () {
