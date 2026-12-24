@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:fl_clash/common/recipe.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -46,6 +47,7 @@ final class GoCoreApi implements CoreApi {
       StreamController<List<CoreEventDto>>.broadcast();
 
   StreamSubscription<Map<String, Object?>>? _eventSub;
+  Timer? _loadedProxiesTimer;
   EngineStatus _status = const EngineStatus(state: EngineState.created);
   int _seq = 0;
   int _nextConnectionId = 1;
@@ -94,11 +96,45 @@ final class GoCoreApi implements CoreApi {
         }
       case 'dns':
         if (data is Map) {
+          final m = Map<String, dynamic>.from(data);
+          final rawTime = m['time'];
+          final timeMs = switch (rawTime) {
+            num value => value.toInt(),
+            String value =>
+              DateTime.tryParse(value)?.millisecondsSinceEpoch ??
+                  DateTime.now().millisecondsSinceEpoch,
+            _ => DateTime.now().millisecondsSinceEpoch,
+          };
           _dns.add((
-            entries: [DnsEntry.fromJson(Map<String, dynamic>.from(data))],
+            entries: [
+              DnsEntry(
+                id: (m['id'] as num?)?.toInt(),
+                domain: m['domain']?.toString() ?? '',
+                type: m['type']?.toString() ?? '',
+                initiator: m['initiator']?.toString() ?? '',
+                upstream: m['upstream']?.toString() ?? '',
+                cached: m['cached'] == true,
+                answers:
+                    (m['answers'] as List?)
+                        ?.map((e) => e.toString())
+                        .toList() ??
+                    const [],
+                rcode: m['rcode']?.toString() ?? '',
+                error: m['error']?.toString() ?? '',
+                delay: (m['delay'] as num?)?.toInt() ?? 0,
+                time: timeMs,
+              ),
+            ],
             dropped: 0,
           ));
         }
+      case 'loaded':
+        // Providers load asynchronously after config.setup; refresh group
+        // membership once a batch of provider loads settles.
+        _loadedProxiesTimer?.cancel();
+        _loadedProxiesTimer = Timer(const Duration(milliseconds: 200), () {
+          unawaited(_refreshProxies());
+        });
       case 'routeChanged':
       case 'route':
         if (data is Map) {
@@ -120,6 +156,7 @@ final class GoCoreApi implements CoreApi {
   }
 
   void dispose() {
+    _loadedProxiesTimer?.cancel();
     _eventSub?.cancel();
     _engineStatus.close();
     _proxies.close();
@@ -462,7 +499,72 @@ final class GoCoreApi implements CoreApi {
         details: const {'kind': 'rejected'},
       );
     }
-    return const ProfilePreview();
+    final baseRes = await channel.call(
+      'profile.base',
+      arguments: {'path': recipe.source},
+    );
+    final outboundsRes = await channel.call(
+      'profile.outbounds',
+      arguments: {'path': recipe.source},
+    );
+    final base = baseRes is Map
+        ? Map<String, dynamic>.from(baseRes)
+        : const <String, dynamic>{};
+    final outbounds = outboundsRes is Map
+        ? Map<String, dynamic>.from(outboundsRes)
+        : const <String, dynamic>{};
+
+    final overlay = base['config'] is Map
+        ? _deepCopyMap(base['config'] as Map<Object?, Object?>)
+        : <String, dynamic>{};
+    for (final entry in recipe.patch) {
+      _applyPatchEntry(overlay, entry);
+    }
+
+    // Mirrors Go's appendRules: patched overlay rules are prepended to the
+    // source profile's rules.
+    final overlayRules = overlay['rules'];
+    final rules =
+        (overlayRules is List ? overlayRules.length : 0) +
+        ((base['rules'] as num?)?.toInt() ?? 0);
+
+    List<OutboundRef> outboundRefs(String key) => [
+      for (final item in (outbounds[key] as List?) ?? const <Object?>[])
+        if (item is Map)
+          OutboundRef(
+            name: item['name']?.toString() ?? '',
+            type: item['type']?.toString() ?? '',
+          ),
+    ];
+
+    String? documentText;
+    if (document) {
+      final built = await channel.call(
+        'profile.build',
+        arguments: {'path': recipe.source, 'overlay': jsonEncode(overlay)},
+      );
+      if (built is String && built.isNotEmpty) {
+        final file = File(built);
+        try {
+          documentText = await file.readAsString();
+        } finally {
+          try {
+            await file.delete();
+          } catch (_) {}
+        }
+      }
+    }
+
+    return ProfilePreview(
+      proxies: outboundRefs('proxies'),
+      proxyGroups: outboundRefs('proxy-groups'),
+      rules: rules,
+      matchRules:
+          (base['match-rules'] as List?)?.map((e) => e.toString()).toList() ??
+          const [],
+      digest: base['digest']?.toString(),
+      document: documentText,
+    );
   }
 
   @override
