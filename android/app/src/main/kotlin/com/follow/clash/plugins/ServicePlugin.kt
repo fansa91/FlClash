@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     internal lateinit var serviceChannel: ServiceChannel
         private set
+    private lateinit var coreSessionChannel: CoreSessionChannel
     private lateinit var scope: CoroutineScope
 
     @Volatile
@@ -31,11 +32,13 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
         serviceChannel =
             ServiceChannel(binding.binaryMessenger, ServiceState.machine, scope, onPluginCall = this)
+        coreSessionChannel = CoreSessionChannel(binding.binaryMessenger)
         serviceChannel.reportUsageKept()
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         serviceChannel.detach()
+        coreSessionChannel.dispose()
         scope.cancel()
         closeDartSession()
     }

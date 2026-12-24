@@ -14,8 +14,8 @@ final _decoder = utf8.decoder.fuse(json.decoder);
 ///   Response: {"id": "...", "result": ..., "error": {"code", "message", "details"}, "file": "..."}
 ///   Event:    {"method": "message", "arguments": [{"type": "...", "data": ...}, ...]}
 ///
-/// Reuses upstream's [FrameChannel] (FFI on Android, Unix socket / named pipe on desktop)
-/// so `lib/core/api/core_client.dart` stays untouched for future upstream UI merges.
+/// Runs over `FrameChannel` (gomobile MethodChannel on Android, FFI / socket on
+/// desktop) so `lib/core/api/core_client.dart` stays untouched for future merges.
 final class LegacyGoChannel {
   final FrameChannel frames;
   final Duration defaultTimeout;

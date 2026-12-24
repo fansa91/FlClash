@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/core/api/channels/android_channel.dart';
 import 'package:fl_clash/core/api/channels/ffi_channel.dart';
 import 'package:fl_clash/core/api/frame_channel.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -71,9 +72,13 @@ class Service {
   static Service? _instance;
   late MethodChannel methodChannel;
 
+  /// Android talks to the gomobile `libclash.so` via MethodChannel; only desktop
+  /// FFI builds ship `libconcord.so`.
   @visibleForTesting
   static SessionFrameChannel Function({void Function(int session)? onSession})
-  framesFactory = FfiFrameChannel.new;
+  framesFactory = ({onSession}) => system.isAndroid
+      ? AndroidCoreFrameChannel(onSession: onSession)
+      : FfiFrameChannel(onSession: onSession);
 
   /// The frames of the Core's JSON-RPC session.
   late final SessionFrameChannel frames = framesFactory(
