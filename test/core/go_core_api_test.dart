@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:fl_clash/common/recipe.dart';
+import 'package:fl_clash/core/api/core_api.dart';
 import 'package:fl_clash/core/api/errors.dart';
 import 'package:fl_clash/core/api/frame_channel.dart';
 import 'package:fl_clash/core/go_core_api.dart';
@@ -25,6 +26,47 @@ void main() {
     api.dispose();
     await legacy.close();
     await frames.close();
+  });
+
+  test('patchConfig sends host settings to the Go core', () async {
+    Object? arguments;
+    frames.onRequest = (request, reply) {
+      expect(request['method'], 'config.update');
+      arguments = request['arguments'];
+      reply(null);
+    };
+
+    Future<Map<String, Object?>> patchCors(bool enabled) async {
+      await api.patchConfig(
+        ConfigPatch(
+          host: HostSettings(
+            externalController: '127.0.0.1:9090',
+            secret: 'secret',
+            externalControllerCors: ControllerCorsArg(
+              allowOrigins: enabled ? const ['*'] : const [],
+              allowPrivateNetwork: enabled,
+            ),
+            hostCredential: 'credential',
+          ),
+        ),
+      );
+      return arguments! as Map<String, Object?>;
+    }
+
+    final on = await patchCors(true);
+    expect(on['external-controller'], '127.0.0.1:9090');
+    expect(on['secret'], 'secret');
+    expect(on['host-credential'], 'credential');
+    expect(on['external-controller-cors'], {
+      'allow-origins': ['*'],
+      'allow-private-network': true,
+    });
+
+    final off = await patchCors(false);
+    expect(off['external-controller-cors'], {
+      'allow-origins': isEmpty,
+      'allow-private-network': false,
+    });
   });
 
   test('previewProfile builds counts, outbound refs and digest', () async {

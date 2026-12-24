@@ -157,23 +157,30 @@ type ProfileOutbound struct {
 	Type string `json:"type"`
 }
 
+type CorsArg struct {
+	AllowOrigins        []string `json:"allow-origins"`
+	AllowPrivateNetwork bool     `json:"allow-private-network"`
+}
+
 type UpdateParams struct {
-	Tun                *tunSchema         `json:"tun"`
-	AllowLan           *bool              `json:"allow-lan"`
-	MixedPort          *int               `json:"mixed-port"`
-	FindProcessMode    *P.FindProcessMode `json:"find-process-mode"`
-	Mode               *tunnel.TunnelMode `json:"mode"`
-	LogLevel           *log.LogLevel      `json:"log-level"`
-	IPv6               *bool              `json:"ipv6"`
-	TCPConcurrent      *bool              `json:"tcp-concurrent"`
-	ExternalController *string            `json:"external-controller"`
-	Secret             *string            `json:"secret"`
-	UnifiedDelay       *bool              `json:"unified-delay"`
-	Authentication     *[]string          `json:"authentication"`
-	GeoAutoUpdate      *bool              `json:"geo-auto-update"`
-	GeoUpdateInterval  *int               `json:"geo-update-interval"`
-	GeoXUrl            map[string]string  `json:"geox-url"`
-	Options            *CoreOptions       `json:"options"`
+	Tun                    *tunSchema         `json:"tun"`
+	AllowLan               *bool              `json:"allow-lan"`
+	MixedPort              *int               `json:"mixed-port"`
+	FindProcessMode        *P.FindProcessMode `json:"find-process-mode"`
+	Mode                   *tunnel.TunnelMode `json:"mode"`
+	LogLevel               *log.LogLevel      `json:"log-level"`
+	IPv6                   *bool              `json:"ipv6"`
+	TCPConcurrent          *bool              `json:"tcp-concurrent"`
+	ExternalController     *string            `json:"external-controller"`
+	ExternalControllerCors *CorsArg           `json:"external-controller-cors"`
+	HostCredential         *string            `json:"host-credential"`
+	Secret                 *string            `json:"secret"`
+	UnifiedDelay           *bool              `json:"unified-delay"`
+	Authentication         *[]string          `json:"authentication"`
+	GeoAutoUpdate          *bool              `json:"geo-auto-update"`
+	GeoUpdateInterval      *int               `json:"geo-update-interval"`
+	GeoXUrl                map[string]string  `json:"geox-url"`
+	Options                *CoreOptions       `json:"options"`
 }
 
 type tunSchema struct {

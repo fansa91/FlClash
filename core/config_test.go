@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1063,4 +1064,165 @@ func TestTestDelayStopsQueueingOnceTheTimeoutIsSpent(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("handleTestDelay outlived the timeout it was given, waiting for a slot")
 	}
+}
+
+func TestUpdateParamsDecodesControllerCorsPatch(t *testing.T) {
+	var params UpdateParams
+	raw := `{"external-controller-cors":{"allow-origins":["*"],"allow-private-network":true}}`
+	if err := json.Unmarshal([]byte(raw), &params); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if params.ExternalControllerCors == nil {
+		t.Fatal("ExternalControllerCors = nil, want the patch decoded")
+	}
+	if got := params.ExternalControllerCors.AllowOrigins; !slices.Equal(got, []string{"*"}) {
+		t.Errorf("AllowOrigins = %q, want [\"*\"]", got)
+	}
+	if !params.ExternalControllerCors.AllowPrivateNetwork {
+		t.Error("AllowPrivateNetwork = false, want true")
+	}
+
+	var off UpdateParams
+	if err := json.Unmarshal([]byte(`{"external-controller-cors":{"allow-origins":[],"allow-private-network":false}}`), &off); err != nil {
+		t.Fatalf("json.Unmarshal (off): %v", err)
+	}
+	if off.ExternalControllerCors == nil || len(off.ExternalControllerCors.AllowOrigins) != 0 {
+		t.Errorf("ExternalControllerCors off = %+v, want an empty allow list", off.ExternalControllerCors)
+	}
+	if off.ExternalControllerCors.AllowPrivateNetwork {
+		t.Error("AllowPrivateNetwork = true, want false")
+	}
+}
+
+func TestUpdateConfigAcceptsTheHostCredentialWithoutListingItAsAUser(t *testing.T) {
+	withCurrentConfig(t, &config.Config{General: &config.General{}, Controller: &config.Controller{}})
+	t.Cleanup(func() {
+		authStore.Default.SetAuthenticator(nil)
+		inbound.SetSkipAuthPrefixes(nil)
+		hostCredentialMu.Lock()
+		hostUser, hostPass = "", ""
+		hostCredentialMu.Unlock()
+	})
+
+	users := []string{"alice:pw"}
+	credential := "host:secret"
+	if err := updateConfig(&UpdateParams{
+		Authentication: &users,
+		HostCredential: &credential,
+	}); err != nil {
+		t.Fatalf("updateConfig: %v", err)
+	}
+	authenticator := authStore.Default.Authenticator()
+	if authenticator == nil {
+		t.Fatal("authenticator = nil, want the configured users and host credential")
+	}
+	if !authenticator.Verify("alice", "pw") {
+		t.Error("configured user rejected")
+	}
+	if !authenticator.Verify("host", "secret") {
+		t.Error("host credential rejected")
+	}
+	if authenticator.Verify("host", "guess") {
+		t.Error("a wrong host password was accepted")
+	}
+	if got := authenticator.Users(); !slices.Equal(got, []string{"alice"}) {
+		t.Errorf("Users() = %q, want only [\"alice\"]", got)
+	}
+
+	// A rotated host credential takes effect without a new authentication list.
+	rotated := "host2:secret2"
+	if err := updateConfig(&UpdateParams{HostCredential: &rotated}); err != nil {
+		t.Fatalf("updateConfig (rotate): %v", err)
+	}
+	authenticator = authStore.Default.Authenticator()
+	if authenticator.Verify("host", "secret") {
+		t.Error("the old host credential still works after rotation")
+	}
+	if !authenticator.Verify("host2", "secret2") {
+		t.Error("the rotated host credential was rejected")
+	}
+
+	empty := []string{}
+	if err := updateConfig(&UpdateParams{Authentication: &empty}); err != nil {
+		t.Fatalf("updateConfig (clear): %v", err)
+	}
+	if authStore.Default.Authenticator() != nil {
+		t.Error("authenticator survived an empty authentication list")
+	}
+}
+
+func TestUpdateConfigAppliesControllerCors(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve a port: %v", err)
+	}
+	address := probe.Addr().String()
+	_ = probe.Close()
+	withCurrentConfig(t, &config.Config{
+		General: &config.General{},
+		Controller: &config.Controller{
+			ExternalController: address,
+			Cors:               config.Cors{AllowOrigins: []string{"*"}, AllowPrivateNetwork: true},
+		},
+	})
+	t.Cleanup(func() { route.ReCreateServer(&route.Config{}) })
+	route.ReCreateServer(routeConfig(currentConfig))
+
+	// The controller is recreated in a goroutine, so the old one can answer
+	// for a moment after a patch. Wait for the response headers to settle.
+	corsHeaders := func(method string) (string, string) {
+		request, _ := http.NewRequest(method, "http://"+address+"/version", nil)
+		request.Header.Set("Origin", "http://example.com")
+		if method == http.MethodOptions {
+			request.Header.Set("Access-Control-Request-Method", "GET")
+			request.Header.Set("Access-Control-Request-Private-Network", "true")
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		var lastErr error
+		for {
+			response, err := http.DefaultClient.Do(request)
+			if err == nil {
+				_ = response.Body.Close()
+				return response.Header.Get("Access-Control-Allow-Origin"),
+					response.Header.Get("Access-Control-Allow-Private-Network")
+			}
+			lastErr = err
+			if time.Now().After(deadline) {
+				t.Fatalf("the controller never came up: %v", lastErr)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	waitForCors := func(method, wantOrigin, wantPrivateNetwork string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		var gotOrigin, gotPrivate string
+		for {
+			gotOrigin, gotPrivate = corsHeaders(method)
+			if gotOrigin == wantOrigin && gotPrivate == wantPrivateNetwork {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s CORS = (%q, %q), want (%q, %q)",
+					method, gotOrigin, gotPrivate, wantOrigin, wantPrivateNetwork)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+
+	waitForCors(http.MethodOptions, "*", "true")
+	if err := updateConfig(&UpdateParams{ExternalControllerCors: &CorsArg{}}); err != nil {
+		t.Fatalf("updateConfig (off): %v", err)
+	}
+	waitForCors(http.MethodOptions, "", "")
+	waitForCors(http.MethodGet, "", "")
+
+	if err := updateConfig(&UpdateParams{ExternalControllerCors: &CorsArg{
+		AllowOrigins:        []string{"*"},
+		AllowPrivateNetwork: true,
+	}}); err != nil {
+		t.Fatalf("updateConfig (on): %v", err)
+	}
+	waitForCors(http.MethodOptions, "*", "true")
+	waitForCors(http.MethodGet, "*", "")
 }

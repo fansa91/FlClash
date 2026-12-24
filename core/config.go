@@ -1,10 +1,12 @@
 package core
 
 import (
+	"crypto/subtle"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -29,6 +31,9 @@ import (
 var (
 	configMu      sync.Mutex
 	currentConfig *config.Config
+
+	hostCredentialMu   sync.Mutex
+	hostUser, hostPass string
 
 	errConfigNotApplied = errors.New("config is not applied")
 	errNotInitialized   = errors.New("not initialized")
@@ -231,9 +236,21 @@ func updateConfig(params *UpdateParams) error {
 	if params.Tun != nil {
 		patchTun(&general.Tun, params.Tun)
 	}
+	credentialChanged := false
+	if params.HostCredential != nil {
+		user, pass := parseHostCredential(*params.HostCredential)
+		hostCredentialMu.Lock()
+		credentialChanged = user != hostUser || pass != hostPass
+		hostUser, hostPass = user, pass
+		hostCredentialMu.Unlock()
+	}
 	patchController(params)
-	if params.Authentication != nil {
-		applyAuthentication(currentConfig, *params.Authentication)
+	if params.Authentication != nil || credentialChanged {
+		authentication := currentConfig.General.Authentication
+		if params.Authentication != nil {
+			authentication = *params.Authentication
+		}
+		applyAuthentication(currentConfig, authentication)
 	}
 	if params.Options != nil {
 		applyOptions(*params.Options)
@@ -269,8 +286,18 @@ func patchTun(target *LC.Tun, params *tunSchema) {
 	}
 }
 
+// chi/cors turns an empty AllowedOrigins into "allow all origins" when no
+// AllowOriginFunc is set. In mihomo's CORS config an empty list means the
+// opposite: deny every origin, matching the host's CORS switch when off.
+// A sentinel no Origin header can ever carry keeps chi from falling back.
+var denyAllOrigins = []string{"\x00"}
+
 func routeConfig(cfg *config.Config) *route.Config {
 	controller := cfg.Controller
+	allowOrigins := controller.Cors.AllowOrigins
+	if len(allowOrigins) == 0 {
+		allowOrigins = denyAllOrigins
+	}
 	routeCfg := &route.Config{
 		Addr:        controller.ExternalController,
 		TLSAddr:     controller.ExternalControllerTLS,
@@ -281,7 +308,7 @@ func routeConfig(cfg *config.Config) *route.Config {
 		DohServer:   controller.ExternalDohServer,
 		IsDebug:     cfg.General.LogLevel == log.DEBUG,
 		Cors: route.Cors{
-			AllowOrigins:        controller.Cors.AllowOrigins,
+			AllowOrigins:        allowOrigins,
 			AllowPrivateNetwork: controller.Cors.AllowPrivateNetwork,
 		},
 	}
@@ -298,17 +325,65 @@ func routeConfig(cfg *config.Config) *route.Config {
 func patchController(params *UpdateParams) {
 	controller := currentConfig.Controller
 	address, secret := controller.ExternalController, controller.Secret
-	if params.ExternalController != nil {
+	cors := controller.Cors
+	changed := false
+	if params.ExternalController != nil && *params.ExternalController != address {
 		address = *params.ExternalController
+		changed = true
 	}
-	if params.Secret != nil {
+	if params.Secret != nil && *params.Secret != secret {
 		secret = *params.Secret
+		changed = true
 	}
-	if address == controller.ExternalController && secret == controller.Secret {
+	if params.ExternalControllerCors != nil {
+		next := config.Cors{
+			AllowOrigins:        params.ExternalControllerCors.AllowOrigins,
+			AllowPrivateNetwork: params.ExternalControllerCors.AllowPrivateNetwork,
+		}
+		if !slices.Equal(next.AllowOrigins, cors.AllowOrigins) || next.AllowPrivateNetwork != cors.AllowPrivateNetwork {
+			cors = next
+			changed = true
+		}
+	}
+	if !changed {
 		return
 	}
-	controller.ExternalController, controller.Secret = address, secret
+	controller.ExternalController, controller.Secret, controller.Cors = address, secret, cors
 	route.ReCreateServer(routeConfig(currentConfig))
+}
+
+func parseHostCredential(credential string) (string, string) {
+	user, pass, found := strings.Cut(credential, ":")
+	if !found || user == "" || pass == "" {
+		return "", ""
+	}
+	return user, pass
+}
+
+// hostAuthenticator lets the app's own requests pass with the host credential
+// while local authentication is enabled. Concord names that identity "host" and
+// keeps it out of the configured user list: it is the app's transport
+// credential, not an account.
+type hostAuthenticator struct {
+	users    auth.Authenticator
+	hostUser string
+	hostPass string
+}
+
+func (a *hostAuthenticator) Verify(user, pass string) bool {
+	if a.hostUser != "" &&
+		subtle.ConstantTimeCompare([]byte(user), []byte(a.hostUser)) == 1 &&
+		subtle.ConstantTimeCompare([]byte(pass), []byte(a.hostPass)) == 1 {
+		return true
+	}
+	return a.users != nil && a.users.Verify(user, pass)
+}
+
+func (a *hostAuthenticator) Users() []string {
+	if a.users == nil {
+		return nil
+	}
+	return a.users.Users()
 }
 
 func applyAuthentication(cfg *config.Config, authentication []string) {
@@ -320,10 +395,22 @@ func applyAuthentication(cfg *config.Config, authentication []string) {
 	}
 	cfg.General.Authentication = authentication
 	cfg.Users = users
-	authStore.Default.SetAuthenticator(auth.NewAuthenticator(users))
-	if len(users) > 0 {
-		// A loopback exemption would let any local app bypass the credentials.
-		cfg.General.SkipAuthPrefixes = nil
-		inbound.SetSkipAuthPrefixes(nil)
+	base := auth.NewAuthenticator(users)
+	if base == nil {
+		// No local accounts: leave the inbound open. The host credential needs
+		// no special treatment and existing clients keep working.
+		authStore.Default.SetAuthenticator(nil)
+		return
 	}
+	hostCredentialMu.Lock()
+	user, pass := hostUser, hostPass
+	hostCredentialMu.Unlock()
+	authStore.Default.SetAuthenticator(&hostAuthenticator{
+		users:    base,
+		hostUser: user,
+		hostPass: pass,
+	})
+	// A loopback exemption would let any local app bypass the credentials.
+	cfg.General.SkipAuthPrefixes = nil
+	inbound.SetSkipAuthPrefixes(nil)
 }

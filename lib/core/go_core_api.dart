@@ -437,6 +437,11 @@ final class GoCoreApi implements CoreApi {
       'tcp-concurrent': ?patch.tcpConcurrent,
       if (patch.host case final host?) ...{
         'external-controller': host.externalController,
+        'external-controller-cors': {
+          'allow-origins': host.externalControllerCors.allowOrigins,
+          'allow-private-network': host.externalControllerCors.allowPrivateNetwork,
+        },
+        'host-credential': host.hostCredential,
         'secret': host.secret,
       },
       'unified-delay': ?patch.unifiedDelay,
